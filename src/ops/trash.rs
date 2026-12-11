@@ -19,6 +19,11 @@ use super::fsmove::move_path;
 pub trait TrashBackend: Send + Sync {
     /// Move `path` (a file, folder or symlink; never followed) to the trash.
     fn trash(&self, path: &Path) -> Result<()>;
+    /// Move several paths to the trash. Backends that can should do this in one
+    /// request (on macOS, one Finder call means one password prompt).
+    fn trash_all(&self, paths: &[&Path]) -> Result<()> {
+        paths.iter().try_for_each(|p| self.trash(p))
+    }
     /// Restore the most recently trashed item whose original path is `original`.
     fn restore(&self, original: &Path) -> Result<()>;
     /// Why restoring is impossible on this platform, if it is.
@@ -45,6 +50,15 @@ impl TrashBackend for SystemTrash {
     fn trash(&self, path: &Path) -> Result<()> {
         // `trash` canonicalizes only the parent, so a symlink is trashed as a link.
         trash::delete(path).with_context(|| format!("cannot move {} to the trash", path.display()))
+    }
+
+    fn trash_all(&self, paths: &[&Path]) -> Result<()> {
+        match paths {
+            [] => Ok(()),
+            [one] => self.trash(one),
+            _ => trash::delete_all(paths)
+                .with_context(|| format!("cannot move {} items to the trash", paths.len())),
+        }
     }
 
     #[cfg(any(

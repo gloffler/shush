@@ -333,15 +333,94 @@ impl Engine {
         }
         let mut manifest = Manifest::load(&self.manifest_path)?;
         let (mut seq, batch) = self.journal.next_ids()?;
-        for step in &plan.steps {
+        let steps = &plan.steps;
+        let mut i = 0;
+        while i < steps.len() {
+            if steps[i].action == Action::Remove {
+                // Trash consecutive removals in one call: on macOS each call is
+                // a Finder request, and each may ask for an admin password.
+                let run = steps[i..]
+                    .iter()
+                    .take_while(|s| s.action == Action::Remove)
+                    .count();
+                let ok = self.remove_run(
+                    &steps[i..i + run],
+                    &mut manifest,
+                    &mut seq,
+                    batch,
+                    &mut report,
+                );
+                if !ok {
+                    break;
+                }
+                i += run;
+                continue;
+            }
+            let step = &steps[i];
             if let Err(e) = self.run_step(step, &mut manifest, seq, batch) {
                 report.failed = Some((step.clone(), format!("{e:#}")));
                 break;
             }
             seq += 1;
             report.done.push(step.clone());
+            i += 1;
         }
         Ok(report)
+    }
+
+    /// Trash a run of `Remove` steps with a single backend call, then journal
+    /// each one that is gone. Returns false if any step failed.
+    fn remove_run(
+        &self,
+        steps: &[Step],
+        manifest: &mut Manifest,
+        seq: &mut u64,
+        batch: u64,
+        report: &mut Report,
+    ) -> bool {
+        // Guard-check up front; only the steps before the first refusal are trashed.
+        let mut refused = None;
+        let mut ready = steps.len();
+        for (n, step) in steps.iter().enumerate() {
+            if let Err(e) = self.guard.check(&step.from) {
+                refused = Some((step.clone(), format!("{e:#}")));
+                ready = n;
+                break;
+            }
+        }
+        let steps = &steps[..ready];
+        let paths: Vec<&Path> = steps.iter().map(|s| s.from.as_path()).collect();
+        let trash_err = if paths.is_empty() {
+            None
+        } else {
+            self.trash.trash_all(&paths).err()
+        };
+        // A failed batch may still have moved some items: journal what is gone.
+        let mut failed = None;
+        for step in steps {
+            if fs::symlink_metadata(&step.from).is_ok() {
+                if failed.is_none() {
+                    let why = trash_err
+                        .as_ref()
+                        .map(|e| format!("{e:#}"))
+                        .unwrap_or_else(|| "still present after moving to the trash".into());
+                    failed = Some((step.clone(), why));
+                }
+                continue;
+            }
+            if step.manifest.is_some() {
+                manifest.remove(&step.id);
+            }
+            self.drop_empty_id_dir(&step.from);
+            if let Err(e) = self.record(step, self.trash_op(step), manifest, *seq, batch) {
+                report.failed = Some((step.clone(), format!("{e:#}")));
+                return false;
+            }
+            *seq += 1;
+            report.done.push(step.clone());
+        }
+        report.failed = failed.or(refused);
+        report.failed.is_none()
     }
 
     /// Remove `<disabled>/<format>/<id>/` once it is empty.
@@ -397,6 +476,11 @@ impl Engine {
             }
             _ => anyhow::bail!("malformed step: {step}"),
         };
+        self.record(step, op, manifest, seq, batch)
+    }
+
+    /// Persist the manifest and journal a completed step.
+    fn record(&self, step: &Step, op: Op, manifest: &Manifest, seq: u64, batch: u64) -> Result<()> {
         manifest.save(&self.manifest_path)?;
         self.journal.append(&Entry {
             seq,
@@ -404,8 +488,7 @@ impl Engine {
             batch,
             undoes: step.undoes,
             op,
-        })?;
-        Ok(())
+        })
     }
 
     fn trash_op(&self, step: &Step) -> Op {

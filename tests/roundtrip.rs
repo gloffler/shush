@@ -375,3 +375,63 @@ fn au_vst2_and_mac_bundles_roundtrip() {
         assert_eq!(&hash_tree(Path::new(path)).unwrap(), hash, "{path}");
     }
 }
+
+/// Records how the engine calls the trash backend.
+struct Counting(DirTrash, std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
+
+impl TrashBackend for Counting {
+    fn trash(&self, path: &Path) -> anyhow::Result<()> {
+        self.1.lock().unwrap().push(1);
+        self.0.trash(path)
+    }
+    fn trash_all(&self, paths: &[&Path]) -> anyhow::Result<()> {
+        self.1.lock().unwrap().push(paths.len());
+        paths.iter().try_for_each(|p| self.0.trash(p))
+    }
+    fn restore(&self, original: &Path) -> anyhow::Result<()> {
+        self.0.restore(original)
+    }
+    fn restore_unsupported(&self) -> Option<&'static str> {
+        None
+    }
+    fn describe(&self) -> String {
+        "counting trash".into()
+    }
+}
+
+#[test]
+fn removing_several_plugins_trashes_them_in_one_call() {
+    let (t, cfg) = setup();
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let engine = Engine::new(&cfg, Options::default()).with_trash(Box::new(Counting(
+        DirTrash::new(t.path().join("trash")),
+        calls.clone(),
+    )));
+    let ps = scan(&cfg);
+    let targets: Vec<&Plugin> = ps
+        .iter()
+        .filter(|p| !matches!(p.status, Status::Broken { .. }))
+        .take(3)
+        .collect();
+    assert_eq!(targets.len(), 3);
+    let plan = engine.plan(Action::Remove, &targets);
+    assert_eq!(plan.steps.len(), 3, "{plan}");
+    let report = engine.execute(&plan).unwrap();
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(report.done.len(), 3);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![3],
+        "one trash call for the whole batch"
+    );
+    for p in &targets {
+        assert!(!Path::new(&p.path).exists());
+    }
+    // Undo restores all three as one batch.
+    let undo = engine.plan_undo().unwrap();
+    assert_eq!(undo.steps.len(), 3, "{undo}");
+    assert!(engine.execute(&undo).unwrap().failed.is_none());
+    for p in &targets {
+        assert!(Path::new(&p.path).exists());
+    }
+}
