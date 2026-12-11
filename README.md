@@ -21,25 +21,9 @@
 
 ---
 
-```text
- shush │ 8 plugins · 1 marked │ sort: name ↑ │ format: all
-┌ Plugins ───────────────────────────────────────────────────────┐┌ Details ─────────────────────────────┐
-│   Name            Vendor       Fmt  Version   Arch      Status ││ Wobble                               │
-│   Empty           —            VST3 —         ?         broken ││                                      │
-│   Garbage         —            CLAP —         ?         broken ││ Vendor    Acme Audio                 │
-│   MacOnly         —            VST3 —         universal active ││ Version   1.4.2                      │
-│   Nested Synth    Other Co     VST3 2.0.0     x86_64    active ││ Format    VST3                       │
-│   NoInfo          —            VST3 —         x86_64    active ││ Status    active                     │
-│ ● Old32           —            CLAP —         x86       active ││ Arch      x86_64  (linux)            │
-│ ▶ Wobble          Acme Audio   VST3 1.4.2     x86_64    active ││ Scope     user                       │
-│   Wobble          —            CLAP —         x86_64    active ││ Size      24.8 KiB                   │
-│                                                                ││ Category  Fx, Modulation             │
-│                                                                ││ Id        7f3a9c12e4                 │
-│                                                                ││ Hash      a94b0e11c3d82f71           │
-│                                                                ││ Path      ~/.vst3/Wobble.vst3        │
-└────────────────────────────────────────────────────────────────┘└──────────────────────────────────────┘
- j/k move   / search   space mark   d disable   e enable   u undo   s/S sort   f format   ? help   q quit
-```
+<p align="center">
+  <img src="assets/screenshot.png" alt="shush TUI: plugin list with details pane" width="900">
+</p>
 
 > [!IMPORTANT]
 > **shush never loads or executes plugin binaries.** It inspects bundle layouts, `moduleinfo.json` and `Info.plist` metadata, and binary headers (ELF, Mach-O thin/universal, PE) only — so a broken, incompatible, or untrusted plugin can never crash or execute code.
