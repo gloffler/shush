@@ -105,9 +105,6 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
     spans.push(Span::raw(
         app.format_filter.map_or("all", |f| f.label()).to_string(),
     ));
-    if app.engine.opts.allow_system {
-        spans.push(Span::styled(" │ SYSTEM PATHS UNLOCKED", t.err));
-    }
     if app.engine.opts.dry_run {
         spans.push(Span::styled(" │ DRY RUN", t.warn));
     }
@@ -357,7 +354,6 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     ("u", "undo the last operation"),
     ("r", "rescan plugin folders"),
-    ("!", "unlock / lock system paths (/usr, /Library …)"),
     ("?", "this help"),
     ("q / Ctrl-c", "quit"),
 ];

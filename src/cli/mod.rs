@@ -30,8 +30,8 @@ pub struct Cli {
     /// Disable colors (also honored: NO_COLOR env var)
     #[arg(long, global = true)]
     pub no_color: bool,
-    /// Allow changes under system paths such as /usr and /Library
-    #[arg(long, global = true)]
+    /// Accepted for compatibility; system paths need no opt-in any more.
+    #[arg(long, global = true, hide = true)]
     pub allow_system: bool,
     /// Show what would happen without changing anything
     #[arg(long, global = true)]
@@ -128,7 +128,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let cfg = Config::load(cli.config.as_deref())?;
     let opts = Options {
         dry_run: cli.dry_run,
-        allow_system: cli.allow_system,
         force_copy: std::env::var_os("SHUSH_FORCE_COPY").is_some(),
     };
     let no_color = cli.no_color || std::env::var_os("NO_COLOR").is_some();

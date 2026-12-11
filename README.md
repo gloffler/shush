@@ -88,7 +88,6 @@ shush undo                                      # reverse the last batch
 | :--- | :--- |
 | `--config <PATH>` | Use an alternate config file (overrides `$SHUSH_CONFIG`) |
 | `--dry-run` | Print the exact move plan without touching the filesystem |
-| `--allow-system` | Permit modifying plugins under system paths (`/usr`, `/Library`, `/opt`, …) |
 | `--no-color` | Disable ANSI colors (also respects `NO_COLOR`) |
 
 **Target matching:** `disable`, `enable` and `remove` accept a full 10-char hex ID, a unique ID prefix (4+ hex chars), or a case-insensitive exact plugin name.
@@ -150,7 +149,6 @@ vendor:acme format:clap    # Acme plugins in CLAP format
 | <kbd>d</kbd> / <kbd>e</kbd> | Disable / enable marked (or selected) |
 | <kbd>x</kbd> / <kbd>Del</kbd> | Move marked (or selected) to trash |
 | <kbd>u</kbd> | Undo last operation |
-| <kbd>!</kbd> | Unlock / lock system paths |
 | <kbd>?</kbd> / <kbd>q</kbd> | Help overlay / quit |
 
 </td>
@@ -167,7 +165,7 @@ Audio plugin libraries represent years of projects and licenses. `shush` is buil
 2. **Plan, confirm, and journal.** Every mutation is planned first without touching disk. The TUI shows every exact `from → to` path in a confirmation overlay (and `--dry-run` prints the same plan). Completed moves are appended to `journal.jsonl` so `u` / `shush undo` can reverse the entire last batch.
 3. **Atomic & verified moves.** On the same filesystem, moves are a single `rename(2)`. Across filesystems, `shush` copies to a hidden `.shush-tmp` sibling, verifies full directory-tree equality via **BLAKE3**, renames it into place, and only then removes the original. If verification fails, the original is untouched.
 4. **Root-jailed & symlink-safe.** Every source and destination is verified by `Guard` against canonicalized parent directories so traversal or symlinked folders cannot escape the configured plugin roots or disabled directory. Symlinks are never followed during scans or moves — a symlinked plugin is moved as a link.
-5. **System paths locked by default.** Anything under `/usr`, `/Library`, `/System`, `/opt`, `Program Files`, etc. is refused unless you explicitly pass `--allow-system` or press <kbd>!</kbd> in the TUI. If elevated permissions are required, `shush` tells you — it never invokes `sudo`.
+5. **No sudo, ever.** System plugin folders (`/Library/Audio/Plug-Ins`, `/usr/lib/vst3`, …) are handled like any other scanned root, with no extra unlock step. When a move needs elevated permissions, `shush` says so instead of invoking `sudo`; trashing on macOS goes through Finder, which asks for your password once per batch.
 6. **Untrusted input isolation.** Binary sniffing is capped at 8 KiB with bounds-checked parsing, `moduleinfo.json` and `Info.plist` are capped at 1 MiB and checked for nesting depth without recursion before parsing (a deeply nested file could otherwise overflow the stack), `CFBundleExecutable` must name a file inside the bundle, and format parsers run inside `catch_unwind`. Malformed bundles appear as `broken` rather than crashing the tool.
 
 ---

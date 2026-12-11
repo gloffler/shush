@@ -40,7 +40,7 @@ Scan the standard locations for each OS, plus any extra paths set in the config:
 
 ## Safety rules (non-negotiable)
 - Every destructive or moving action supports `--dry-run` and asks for confirmation in the TUI.
-- Never touch system paths (/usr, /Library) without an explicit flag. If it needs elevated permissions, say so instead of calling sudo.
+- System plugin folders (/usr, /Library) are first-class roots and need no opt-in. If an action needs elevated permissions, say so instead of calling sudo.
 - Never follow symlinks outside the scanned roots when moving or deleting.
 - Operations must be atomic where possible (rename within the same filesystem, copy+verify+remove across filesystems).
 

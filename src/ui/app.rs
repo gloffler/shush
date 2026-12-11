@@ -461,18 +461,6 @@ impl App {
                 self.start_scan();
                 self.msg(MsgKind::Info, "rescanning…");
             }
-            KeyCode::Char('!') => {
-                let on = !self.engine.opts.allow_system;
-                self.engine.set_allow_system(on);
-                if on {
-                    self.msg(
-                        MsgKind::Warn,
-                        "SYSTEM PATHS UNLOCKED: /usr, /Library … can now be changed (press ! to lock)",
-                    );
-                } else {
-                    self.msg(MsgKind::Ok, "system paths locked");
-                }
-            }
             KeyCode::Char('?') => self.mode = Mode::Help,
             _ => {}
         }

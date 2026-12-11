@@ -23,7 +23,6 @@ use crate::model::{Format, Plugin, Status};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
     pub dry_run: bool,
-    pub allow_system: bool,
     /// Always copy+verify+remove instead of rename (tests the cross-filesystem path).
     pub force_copy: bool,
 }
@@ -131,7 +130,7 @@ impl Engine {
             disabled_dir: cfg.disabled_dir(),
             manifest_path: cfg.manifest_path(),
             journal: Journal::new(cfg.journal_path()),
-            guard: Guard::new(cfg, opts.allow_system),
+            guard: Guard::new(cfg),
             trash: default_backend(),
             opts,
         }
@@ -144,11 +143,6 @@ impl Engine {
 
     pub fn journal(&self) -> &Journal {
         &self.journal
-    }
-
-    pub fn set_allow_system(&mut self, yes: bool) {
-        self.opts.allow_system = yes;
-        self.guard.allow_system = yes;
     }
 
     /// Destination of a plugin when disabled.

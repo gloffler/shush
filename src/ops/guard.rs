@@ -1,18 +1,16 @@
 //! Safety guard: every path that is moved must live inside a scanned root or
 //! the disabled dir (checked on the canonical parent, so symlinked parents
-//! cannot escape), and system paths need an explicit opt-in.
+//! cannot escape).
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use super::OpError;
-use crate::config::{Config, scope_of};
-use crate::model::Scope;
+use crate::config::Config;
 
 #[derive(Debug, Clone)]
 pub struct Guard {
     allowed: Vec<PathBuf>,
-    pub allow_system: bool,
 }
 
 /// Canonicalize the longest existing ancestor and re-append the rest.
@@ -33,7 +31,7 @@ fn canonical_ish(path: &Path) -> Option<PathBuf> {
 }
 
 impl Guard {
-    pub fn new(cfg: &Config, allow_system: bool) -> Guard {
+    pub fn new(cfg: &Config) -> Guard {
         let mut allowed: Vec<PathBuf> = cfg
             .roots()
             .iter()
@@ -42,10 +40,7 @@ impl Guard {
         if let Some(d) = canonical_ish(&cfg.disabled_dir()) {
             allowed.push(d);
         }
-        Guard {
-            allowed,
-            allow_system,
-        }
+        Guard { allowed }
     }
 
     /// Check that `path` may be moved from or to.
@@ -68,13 +63,6 @@ impl Guard {
         if !inside {
             return Err(outside());
         }
-        if !self.allow_system
-            && (scope_of(path) == Scope::System || scope_of(&full) == Scope::System)
-        {
-            return Err(OpError::SystemPath {
-                path: path.to_path_buf(),
-            });
-        }
         Ok(())
     }
 }
@@ -88,7 +76,7 @@ mod tests {
     fn allows_inside_and_refuses_outside() {
         let t = tempfile::tempdir().unwrap();
         let cfg = fixtures::config(t.path());
-        let g = Guard::new(&cfg, false);
+        let g = Guard::new(&cfg);
         assert!(g.check(&t.path().join("vst3/A.vst3")).is_ok());
         assert!(g.check(&t.path().join("vst3/sub/deeper/A.vst3")).is_ok());
         assert!(g.check(&cfg.disabled_dir().join("vst3/id/A.vst3")).is_ok());
@@ -106,7 +94,7 @@ mod tests {
         fs::create_dir_all(t.path().join("vst3")).unwrap();
         fs::create_dir_all(t.path().join("outside")).unwrap();
         std::os::unix::fs::symlink(t.path().join("outside"), t.path().join("vst3/escape")).unwrap();
-        let g = Guard::new(&cfg, false);
+        let g = Guard::new(&cfg);
         assert!(matches!(
             g.check(&t.path().join("vst3/escape/A.vst3")),
             Err(OpError::OutsideRoots { .. })
@@ -114,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn system_paths_need_opt_in() {
+    fn system_paths_inside_roots_are_allowed() {
         let mut cfg = Config {
             default_roots: false,
             ..Config::default()
@@ -124,10 +112,11 @@ mod tests {
         if fs::canonicalize("/usr/lib").is_err() {
             return; // e.g. Windows CI
         }
-        assert!(matches!(
-            Guard::new(&cfg, false).check(p),
-            Err(OpError::SystemPath { .. })
-        ));
-        assert!(Guard::new(&cfg, true).check(p).is_ok());
+        assert!(Guard::new(&cfg).check(p).is_ok());
+        assert!(
+            Guard::new(&cfg)
+                .check(Path::new("/usr/lib/A.vst3"))
+                .is_err()
+        );
     }
 }

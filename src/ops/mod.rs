@@ -21,8 +21,6 @@ pub enum OpError {
     DestinationExists(PathBuf),
     #[error("{0} does not exist")]
     Missing(PathBuf),
-    #[error("{path} is a system path; pass --allow-system (or press ! in the TUI) to touch it")]
-    SystemPath { path: PathBuf },
     #[error(
         "{path} is outside the scanned plugin folders and the disabled dir; refusing to touch it"
     )]
