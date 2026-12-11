@@ -42,13 +42,14 @@
 ```
 
 > [!IMPORTANT]
-> **shush never loads or executes plugin binaries.** It inspects bundle layouts, `moduleinfo.json` metadata, and binary headers (ELF, Mach-O thin/universal, PE) only — so a broken, incompatible, or untrusted plugin can never crash or execute code.
+> **shush never loads or executes plugin binaries.** It inspects bundle layouts, `moduleinfo.json` and `Info.plist` metadata, and binary headers (ELF, Mach-O thin/universal, PE) only — so a broken, incompatible, or untrusted plugin can never crash or execute code.
 
 ---
 
 ## Highlights
 
-- **Zero binary execution** — reads bundle structures, JSON5 `moduleinfo.json` manifests, and up to 8 KiB of binary headers to detect platform and CPU architecture (`x86_64`, `arm64`, `universal`, `x86`, `arm`).
+- **Zero binary execution** — reads bundle structures, JSON5 `moduleinfo.json` manifests, `Info.plist` files (XML or binary, including AU `AudioComponents`), and up to 8 KiB of binary headers to detect platform and CPU architecture (`x86_64`, `arm64`, `universal`, `x86`, `arm`).
+- **VST3, CLAP, VST2 and AU** — VST2 `.so` files are checked for the `VSTPluginMain` symbol name (without loading them), and a `.so` next to a same-named `.dll` is shown as a yabridge bridge.
 - **Fast parallel scanning with smart caching** — scans across all CPU cores and caches results in `index.json`, invalidating entries only when size, file count, or newest mtime changes (and reusing cache hits across disable/enable moves).
 - **Fuzzy search & structured queries** — powered by `nucleo-matcher` for instant fuzzy matching on name and vendor, combinable with `field:value` filters and natural version sorting (`1.10` > `1.9`).
 - **Reversible disable / enable** — moves plugins out of DAW scan paths into a shush-managed directory, tracks original paths in `manifest.json`, records every batch in an append-only `journal.jsonl`, and reverses operations with `u` or `shush undo`.
@@ -183,7 +184,7 @@ Audio plugin libraries represent years of projects and licenses. `shush` is buil
 3. **Atomic & verified moves.** On the same filesystem, moves are a single `rename(2)`. Across filesystems, `shush` copies to a hidden `.shush-tmp` sibling, verifies full directory-tree equality via **BLAKE3**, renames it into place, and only then removes the original. If verification fails, the original is untouched.
 4. **Root-jailed & symlink-safe.** Every source and destination is verified by `Guard` against canonicalized parent directories so traversal or symlinked folders cannot escape the configured plugin roots or disabled directory. Symlinks are never followed during scans or moves — a symlinked plugin is moved as a link.
 5. **System paths locked by default.** Anything under `/usr`, `/Library`, `/System`, `/opt`, `Program Files`, etc. is refused unless you explicitly pass `--allow-system` or press <kbd>!</kbd> in the TUI. If elevated permissions are required, `shush` tells you — it never invokes `sudo`.
-6. **Untrusted input isolation.** Binary sniffing is capped at 8 KiB with bounds-checked parsing, `moduleinfo.json` is capped at 1 MiB, and format parsers run inside `catch_unwind`. Malformed bundles appear as `broken` rather than crashing the tool.
+6. **Untrusted input isolation.** Binary sniffing is capped at 8 KiB with bounds-checked parsing, `moduleinfo.json` and `Info.plist` are capped at 1 MiB and checked for nesting depth without recursion before parsing (a deeply nested file could otherwise overflow the stack), `CFBundleExecutable` must name a file inside the bundle, and format parsers run inside `catch_unwind`. Malformed bundles appear as `broken` rather than crashing the tool.
 
 ---
 
@@ -217,6 +218,8 @@ clap = []
 | **Cache** *(scan index)* | `~/.cache/shush/index.json` | `~/Library/Caches/shush/index.json` |
 | **VST3 roots** | `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` | `~/Library/Audio/Plug-Ins/VST3`, `/Library/Audio/Plug-Ins/VST3` |
 | **CLAP roots** | `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap` | `~/Library/Audio/Plug-Ins/CLAP`, `/Library/Audio/Plug-Ins/CLAP` |
+| **VST2 roots** | `~/.vst`, `/usr/lib/vst`, `/usr/local/lib/vst` | `~/Library/Audio/Plug-Ins/VST`, `/Library/Audio/Plug-Ins/VST` |
+| **AU roots** | — | `~/Library/Audio/Plug-Ins/Components`, `/Library/Audio/Plug-Ins/Components` |
 
 </details>
 
@@ -228,7 +231,7 @@ All core logic lives in the `shush` library crate and is tested independently of
 
 ```text
 src/
-├── scanner/     # Parallel discovery, format parsers (vst3, clap), path+stats cache
+├── scanner/     # Parallel discovery, format parsers (vst3, clap, vst2, au), path+stats cache
 ├── metadata/    # ELF/Mach-O/PE header sniffer, JSON5 moduleinfo parser, BLAKE3 tree hashing
 ├── ops/         # Guarded root checks, atomic/verified moves, manifest, append-only journal, undo
 ├── query.rs     # Fuzzy matching (nucleo-matcher), field:value filters, natural version sort
@@ -250,7 +253,7 @@ cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D wa
 | Phase | Scope | Status |
 | :---: | :--- | :---: |
 | **1 (MVP)** | VST3 + CLAP scanning (Linux & macOS), TUI browse/search/detail, disable/enable, journal + undo, core CLI | ✅ Done |
-| **2** | AU (`Info.plist`), VST2, macOS polish | Planned |
+| **2** | AU (`Info.plist`), VST2, macOS polish | ✅ Done |
 | **3** | Health checks (duplicates, arch mismatch, 32-bit, orphans), group views, yabridge detection | Planned |
 | **4** | Safe removal to system trash (Freedesktop / Finder) | ✅ Done (pulled forward) |
 | **5** | Inventory export (JSON / CSV / Markdown) | Planned |
