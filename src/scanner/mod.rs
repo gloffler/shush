@@ -304,6 +304,19 @@ pub fn analyze(c: &Candidate, cache: &Cache) -> CacheEntry {
             plugin: hit.clone(),
         };
     }
+    if early_broken.is_none()
+        && let Some(hit) = cache.lookup_moved(&id, &stats)
+    {
+        let mut plugin = hit.clone();
+        plugin.path = c.path.clone();
+        plugin.original_path = c.original_path.clone();
+        plugin.status = if c.disabled {
+            Status::Disabled
+        } else {
+            Status::Active
+        };
+        return CacheEntry { stats, plugin };
+    }
 
     let parsed = match (&target, early_broken) {
         (_, Some(reason)) => Parsed::broken(reason),

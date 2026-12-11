@@ -25,6 +25,8 @@ pub struct Cache {
     pub entries: Vec<CacheEntry>,
     #[serde(skip)]
     index: HashMap<PathBuf, usize>,
+    #[serde(skip)]
+    by_id: HashMap<String, usize>,
 }
 
 impl Cache {
@@ -33,6 +35,7 @@ impl Cache {
             version: CACHE_VERSION,
             entries,
             index: HashMap::new(),
+            by_id: HashMap::new(),
         };
         c.reindex();
         c
@@ -44,6 +47,12 @@ impl Cache {
             .iter()
             .enumerate()
             .map(|(i, e)| (e.plugin.path.clone(), i))
+            .collect();
+        self.by_id = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.plugin.id.clone(), i))
             .collect();
     }
 
@@ -66,6 +75,15 @@ impl Cache {
     pub fn lookup(&self, path: &Path, stats: &TreeStats) -> Option<&Plugin> {
         let e = &self.entries[*self.index.get(path)?];
         (e.stats == *stats).then_some(&e.plugin)
+    }
+
+    /// Cached plugin with this id and unchanged stats, wherever it was before.
+    /// A rename keeps contents and mtimes, so a just-disabled plugin is not re-hashed.
+    pub fn lookup_moved(&self, id: &str, stats: &TreeStats) -> Option<&Plugin> {
+        let e = &self.entries[*self.by_id.get(id)?];
+        let was_broken =
+            e.plugin.status.is_broken() || e.plugin.notes.iter().any(|n| n.starts_with("broken: "));
+        (e.stats == *stats && !was_broken).then_some(&e.plugin)
     }
 
     pub fn plugins(&self) -> Vec<Plugin> {
