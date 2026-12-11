@@ -1,0 +1,6 @@
+//! shush — a keyboard-driven manager for audio plugins.
+//!
+//! All core logic lives in this library so it can be tested without the TUI.
+
+pub mod config;
+pub mod model;
