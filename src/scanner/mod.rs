@@ -4,8 +4,10 @@
 //! `scan` analyzes them in parallel, reusing cached results whose tree stats
 //! are unchanged. Analysis never fails: problems become `Status::Broken`.
 
+pub mod au;
 pub mod cache;
 pub mod clap;
+pub mod vst2;
 pub mod vst3;
 
 use std::fs;
@@ -17,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::config::{Config, enabled_formats, scope_of};
 use crate::metadata::binary::{self, BinInfo};
 use crate::metadata::hash::{self, TreeStats};
+use crate::metadata::plist::{self as infoplist, BundleInfo};
 use crate::model::{Arch, Format, Platform, Plugin, Status, plugin_id};
 use crate::ops::manifest::Manifest;
 use cache::{Cache, CacheEntry};
@@ -36,6 +39,8 @@ pub struct Parsed {
     pub uid: Option<String>,
     pub broken: Option<String>,
     pub notes: Vec<String>,
+    /// Windows plugin loaded through yabridge.
+    pub bridged: bool,
 }
 
 impl Parsed {
@@ -69,6 +74,67 @@ impl Parsed {
                 .push(format!("cannot read {}: {e}", file_name(f))),
         }
     }
+
+    /// Sniff the binaries in a macOS-style bundle's `Contents/MacOS/`,
+    /// preferring the declared `CFBundleExecutable`.
+    pub fn sniff_macos_bundle(&mut self, bundle: &Path, executable: Option<&str>) {
+        let dir = bundle.join("Contents/MacOS");
+        if let Some(exe) = executable {
+            let f = dir.join(exe);
+            // Only a plain file name; never let the plist point elsewhere.
+            if Path::new(exe).components().count() == 1 && f.is_file() {
+                self.sniff_into(&f);
+                if !self.archs.is_empty() {
+                    return;
+                }
+            }
+        }
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+            .unwrap_or_default();
+        files.sort();
+        for f in files.into_iter().take(8) {
+            if f.is_file() {
+                self.sniff_into(&f);
+            }
+        }
+    }
+
+    /// Fill missing fields from `Contents/Info.plist`, if the bundle has one.
+    pub fn apply_info_plist(&mut self, bundle: &Path) -> Option<BundleInfo> {
+        let f = bundle.join("Contents/Info.plist");
+        if !f.is_file() {
+            return None;
+        }
+        match infoplist::read(&f) {
+            Ok(info) => {
+                if self.name.is_none() {
+                    self.name = info.name.clone();
+                }
+                if self.version.is_none() {
+                    self.version = info.version.clone();
+                }
+                if self.uid.is_none() {
+                    self.uid = info.identifier.clone();
+                }
+                if self.vendor.is_none()
+                    && let Some(v) = info
+                        .copyright
+                        .as_deref()
+                        .and_then(infoplist::vendor_from_copyright)
+                {
+                    self.vendor = Some(v);
+                    self.notes
+                        .push("vendor guessed from the copyright string".into());
+                }
+                Some(info)
+            }
+            Err(e) => {
+                self.notes.push(format!("Info.plist invalid: {e}"));
+                None
+            }
+        }
+    }
 }
 
 fn file_name(p: &Path) -> String {
@@ -86,20 +152,73 @@ pub struct Candidate {
     pub disabled: bool,
 }
 
-/// File extension (bundle suffix) used by a format, if it is scanned yet.
-pub fn extension(format: Format) -> Option<&'static str> {
+/// File extensions / bundle suffixes of a format.
+pub fn extensions(format: Format) -> &'static [&'static str] {
     match format {
-        Format::Vst3 => Some("vst3"),
-        Format::Clap => Some("clap"),
-        // VST2, AU and LV2 arrive in later phases.
-        Format::Vst2 | Format::Au | Format::Lv2 => None,
+        Format::Vst3 => &["vst3"],
+        Format::Clap => &["clap"],
+        Format::Au => &["component"],
+        // Linux .so, macOS .vst bundle, Windows .dll.
+        Format::Vst2 => &["so", "vst", "dll"],
+        // LV2 arrives in a later phase.
+        Format::Lv2 => &[],
     }
 }
 
-fn has_ext(path: &Path, ext: &str) -> bool {
+/// Bundles that discovery never descends into.
+const BUNDLE_EXTS: [&str; 10] = [
+    "vst3",
+    "clap",
+    "component",
+    "vst",
+    "lv2",
+    "app",
+    "bundle",
+    "framework",
+    "plugin",
+    "aaxplugin",
+];
+
+fn ext_lower(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        .map(str::to_ascii_lowercase)
+}
+
+fn has_contents(path: &Path) -> bool {
+    path.join("Contents").is_dir()
+}
+
+/// Does `path` (with link metadata `md`) look like a plugin of `format`?
+fn is_candidate(format: Format, path: &Path, md: &fs::Metadata) -> bool {
+    let Some(ext) = ext_lower(path) else {
+        return false;
+    };
+    if !extensions(format).contains(&ext.as_str()) {
+        return false;
+    }
+    if format != Format::Vst2 {
+        return true;
+    }
+    let link = md.file_type().is_symlink();
+    match ext.as_str() {
+        // A real macOS bundle; Linux folders named `foo.vst` (e.g. Carla) are descended instead.
+        "vst" => link || (md.is_dir() && has_contents(path)),
+        // A yabridge pair: the `.so` stands for the plugin, the `.dll` is its payload.
+        "dll" => !md.is_dir() && fs::symlink_metadata(path.with_extension("so")).is_err(),
+        _ => !md.is_dir(),
+    }
+}
+
+fn should_descend(path: &Path, md: &fs::Metadata) -> bool {
+    if !md.is_dir() {
+        return false;
+    }
+    match ext_lower(path) {
+        Some(e) if e == "vst" => !has_contents(path),
+        Some(e) => !BUNDLE_EXTS.contains(&e.as_str()),
+        None => true,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -112,13 +231,10 @@ pub fn discover(cfg: &Config, manifest: &Manifest) -> Discovery {
     let mut d = Discovery::default();
     let disabled_dir = cfg.disabled_dir();
     for root in cfg.roots() {
-        let Some(ext) = extension(root.format) else {
-            continue;
-        };
-        if fs::symlink_metadata(&root.path).is_err() {
+        if extensions(root.format).is_empty() || fs::symlink_metadata(&root.path).is_err() {
             continue;
         }
-        discover_in(cfg, &disabled_dir, root.format, ext, &root.path, 0, &mut d);
+        discover_in(cfg, &disabled_dir, root.format, &root.path, 0, &mut d);
     }
     discover_disabled(&disabled_dir, manifest, &mut d);
     d
@@ -128,7 +244,6 @@ fn discover_in(
     cfg: &Config,
     disabled_dir: &Path,
     format: Format,
-    ext: &str,
     dir: &Path,
     depth: usize,
     d: &mut Discovery,
@@ -149,7 +264,10 @@ fn discover_in(
         if file_name(&path).ends_with(".shush-tmp") {
             continue;
         }
-        if has_ext(&path, ext) {
+        let Ok(md) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_candidate(format, &path, &md) {
             d.candidates.push(Candidate {
                 format,
                 original_path: path.clone(),
@@ -158,10 +276,9 @@ fn discover_in(
             });
             continue;
         }
-        // Descend into plain folders only; never through symlinks.
-        let is_dir = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-        if is_dir && depth < MAX_DISCOVERY_DEPTH {
-            discover_in(cfg, disabled_dir, format, ext, &path, depth + 1, d);
+        // Descend into plain folders only (symlink_metadata: never through symlinks).
+        if should_descend(&path, &md) && depth < MAX_DISCOVERY_DEPTH {
+            discover_in(cfg, disabled_dir, format, &path, depth + 1, d);
         }
     }
 }
@@ -242,24 +359,32 @@ pub fn scan(cfg: &Config, cache: &Cache, progress: &(dyn Fn(Progress) + Sync)) -
         .unwrap_or(4)
         .min(total.max(1));
 
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(c) = candidates.get(i) else { break };
+            let entry = analyze(c, cache);
+            if let Ok(mut r) = results.lock() {
+                r[i] = Some(entry);
+            }
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            progress(Progress {
+                done: n,
+                total,
+                current: c.path.clone(),
+            });
+        }
+    };
     std::thread::scope(|s| {
         for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(c) = candidates.get(i) else { break };
-                    let entry = analyze(c, cache);
-                    if let Ok(mut r) = results.lock() {
-                        r[i] = Some(entry);
-                    }
-                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    progress(Progress {
-                        done: n,
-                        total,
-                        current: c.path.clone(),
-                    });
-                }
-            });
+            // Generous stacks: parsers are depth-guarded, this is extra margin.
+            let spawned = std::thread::Builder::new()
+                .stack_size(16 << 20)
+                .spawn_scoped(s, work);
+            if spawned.is_err() {
+                // Could not start a thread: do the work here instead.
+                work();
+            }
         }
     });
 
@@ -358,7 +483,7 @@ pub fn analyze(c: &Candidate, cache: &Cache) -> CacheEntry {
             hash,
             categories: parsed.categories,
             uid: parsed.uid,
-            bridged: false,
+            bridged: parsed.bridged,
             notes,
         },
     }
@@ -387,6 +512,8 @@ fn parse_format(format: Format, path: &Path) -> Parsed {
     match format {
         Format::Vst3 => vst3::parse(path),
         Format::Clap => clap::parse(path),
+        Format::Au => au::parse(path),
+        Format::Vst2 => vst2::parse(path),
         other => Parsed::broken(format!("{other} scanning is not implemented yet")),
     }
 }
@@ -438,6 +565,143 @@ mod tests {
         assert_eq!(by_name(&r, "Old32", Format::Clap).archs, vec![Arch::X86]);
         assert!(by_name(&r, "Garbage", Format::Clap).status.is_broken());
         assert_eq!(by_name(&r, "Wobble", Format::Clap).status, Status::Active);
+    }
+
+    fn formats_scan(base: &Path) -> ScanResult {
+        fixtures::formats_tree(base).unwrap();
+        scan_dir(base)
+    }
+
+    fn at<'a>(r: &'a ScanResult, rel: &str, base: &Path) -> &'a Plugin {
+        let path = base.join(rel);
+        r.plugins
+            .iter()
+            .find(|p| p.path == path)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{rel} not found in {:#?}",
+                    r.plugins.iter().map(|p| &p.path).collect::<Vec<_>>()
+                )
+            })
+    }
+
+    #[test]
+    fn scans_audio_units() {
+        let t = tempfile::tempdir().unwrap();
+        let r = formats_scan(t.path());
+        let w = at(&r, "au/Wobble.component", t.path());
+        assert_eq!(w.format, Format::Au);
+        assert_eq!(w.name, "Wobble");
+        assert_eq!(w.vendor.as_deref(), Some("Acme Audio"));
+        assert_eq!(
+            w.version.as_deref(),
+            Some("1.4.2"),
+            "component version wins"
+        );
+        assert_eq!(w.uid.as_deref(), Some("aufx/Wbl1/Acme"));
+        assert_eq!(w.categories, vec!["Effect"]);
+        assert_eq!(w.arch_label(), "universal");
+        assert_eq!(w.status, Status::Active);
+
+        let m = at(&r, "au/MultiSynth.component", t.path());
+        assert_eq!(m.categories, vec!["Instrument", "Music Effect"]);
+        assert!(
+            m.notes
+                .iter()
+                .any(|n| n.contains("also provides: MultiSynth FX"))
+        );
+
+        let l = at(&r, "au/Legacy.component", t.path());
+        assert_eq!(l.status, Status::Active);
+        assert_eq!(l.vendor.as_deref(), Some("Old Labs"));
+        assert!(l.notes.iter().any(|n| n.contains("no AudioComponents")));
+
+        match &at(&r, "au/NoPlist.component", t.path()).status {
+            Status::Broken { reason } => assert!(reason.contains("Info.plist")),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn scans_vst2_variants() {
+        let t = tempfile::tempdir().unwrap();
+        let r = formats_scan(t.path());
+        let vst2: Vec<&Plugin> = r
+            .plugins
+            .iter()
+            .filter(|p| p.format == Format::Vst2)
+            .collect();
+        let mut names: Vec<&str> = vst2.iter().map(|p| p.name.as_str()).collect();
+        names.sort();
+        // Bridged.dll is represented by Bridged.so; Stray.vst3 is ignored.
+        assert_eq!(
+            names,
+            [
+                "Bridged",
+                "CarlaRack",
+                "Lone",
+                "MacVst",
+                "Wobble",
+                "libhelper"
+            ]
+        );
+
+        let w = at(&r, "vst2/Wobble.so", t.path());
+        assert_eq!(w.status, Status::Active);
+        assert_eq!(w.platforms, vec![Platform::Linux]);
+        assert!(!w.bridged);
+
+        assert!(at(&r, "vst2/libhelper.so", t.path()).status.is_broken());
+
+        let b = at(&r, "vst2/Bridged.so", t.path());
+        assert!(b.bridged);
+        assert!(b.notes.iter().any(|n| n.contains("yabridge")));
+
+        let lone = at(&r, "vst2/Lone.dll", t.path());
+        assert_eq!(lone.platforms, vec![Platform::Windows]);
+        assert_eq!(lone.archs, vec![Arch::X86]);
+
+        assert_eq!(
+            at(&r, "vst2/carla.vst/CarlaRack.so", t.path()).status,
+            Status::Active
+        );
+
+        let mv = at(&r, "vst2/MacVst.vst", t.path());
+        assert_eq!(mv.version.as_deref(), Some("3.1"));
+        assert_eq!(mv.vendor.as_deref(), Some("Mac Vendor Inc"));
+        assert_eq!(mv.arch_label(), "universal");
+    }
+
+    #[test]
+    fn info_plist_fills_vst3_and_clap_bundles() {
+        let t = tempfile::tempdir().unwrap();
+        let r = formats_scan(t.path());
+        let v = at(&r, "vst3/PlistOnly.vst3", t.path());
+        assert_eq!(v.version.as_deref(), Some("5.0.1"));
+        assert_eq!(v.vendor.as_deref(), Some("Plist Audio"));
+        assert_eq!(v.uid.as_deref(), Some("com.example.PlistOnly"));
+        assert_eq!(v.status, Status::Active);
+        let c = at(&r, "clap/MacClap.clap", t.path());
+        assert_eq!(c.version.as_deref(), Some("0.9"));
+        assert!(c.vendor.is_none());
+        assert_eq!(c.status, Status::Active);
+    }
+
+    #[test]
+    fn hostile_plist_executable_cannot_escape_the_bundle() {
+        let t = tempfile::tempdir().unwrap();
+        let outside = t.path().join("secret");
+        fs::write(&outside, binary::fake::elf_x86_64()).unwrap();
+        let plist = fixtures::bundle_plist("../../../secret", "1", "");
+        let b = t.path().join("au/Evil.component");
+        fs::create_dir_all(b.join("Contents/MacOS")).unwrap();
+        fs::write(b.join("Contents/Info.plist"), plist).unwrap();
+        let r = scan_dir(t.path());
+        let e = at(&r, "au/Evil.component", t.path());
+        assert!(
+            e.status.is_broken(),
+            "must not read the binary outside the bundle"
+        );
     }
 
     #[test]

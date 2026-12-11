@@ -13,6 +13,7 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&base)?;
     let base = base.canonicalize()?;
     shush::fixtures::sample_tree(&base)?;
+    shush::fixtures::formats_tree(&base)?;
     let cfg = toml::to_string(&shush::fixtures::config(&base))?;
     std::fs::write(base.join("config.toml"), cfg)?;
     println!("export SHUSH_CONFIG={}", base.join("config.toml").display());

@@ -6,15 +6,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, ExtraPaths};
-use crate::metadata::{binary::fake, moduleinfo};
+use crate::metadata::{binary::fake, moduleinfo, plist};
 
-/// Config that scans only `<base>/vst3` and `<base>/clap` and keeps all state under `base`.
+/// Config that scans only `<base>/{vst3,clap,vst2,au}` and keeps all state under `base`.
 pub fn config(base: &Path) -> Config {
     Config {
         default_roots: false,
         paths: ExtraPaths {
             vst3: vec![base.join("vst3")],
             clap: vec![base.join("clap")],
+            vst2: vec![base.join("vst2")],
+            au: vec![base.join("au")],
             ..ExtraPaths::default()
         },
         data_dir: Some(base.join("data")),
@@ -82,5 +84,112 @@ pub fn sample_tree(base: &Path) -> io::Result<()> {
     clap_file(&clap, "Wobble", &fake::elf_x86_64())?;
     clap_file(&clap, "Old32", &fake::elf(3))?;
     clap_file(&clap, "Garbage", b"definitely not a plugin")?;
+    Ok(())
+}
+
+fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, bytes)
+}
+
+/// Minimal Info.plist for a non-AU bundle.
+pub fn bundle_plist(name: &str, version: &str, copyright: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>{name}</string>
+  <key>CFBundleIdentifier</key><string>com.example.{name}</string>
+  <key>CFBundleShortVersionString</key><string>{version}</string>
+  <key>CFBundleExecutable</key><string>{name}</string>
+  <key>NSHumanReadableCopyright</key><string>{copyright}</string>
+</dict></plist>"#
+    )
+}
+
+/// macOS bundle `Name.<ext>` with Info.plist and a universal binary.
+pub fn mac_bundle(root: &Path, name: &str, ext: &str, plist_text: &str) -> io::Result<PathBuf> {
+    let b = root.join(format!("{name}.{ext}"));
+    write(&b.join("Contents/Info.plist"), plist_text)?;
+    write(
+        &b.join("Contents/MacOS").join(name),
+        fake::macho_universal(),
+    )?;
+    Ok(b)
+}
+
+/// AU bundle with one AudioComponent.
+pub fn au_component(root: &Path, name: &str, vendor: &str, kind: &str) -> io::Result<PathBuf> {
+    mac_bundle(
+        root,
+        name,
+        "component",
+        &plist::sample_au_plist(name, vendor, kind, 0x0001_0402),
+    )
+}
+
+/// Linux VST2 `.so`; with `entry`, the VSTPluginMain symbol name is present.
+pub fn vst2_so(root: &Path, name: &str, entry: bool) -> io::Result<PathBuf> {
+    let f = root.join(format!("{name}.so"));
+    let mut bytes = fake::elf_x86_64();
+    if entry {
+        bytes.extend_from_slice(b"\0VSTPluginMain\0");
+    }
+    write(&f, bytes)?;
+    Ok(f)
+}
+
+/// AU, VST2 and macOS-bundle cases (complements `sample_tree`).
+pub fn formats_tree(base: &Path) -> io::Result<()> {
+    let au = base.join("au");
+    au_component(&au, "Wobble", "Acme Audio", "aufx")?;
+    let multi = plist::sample_au_plist("MultiSynth", "Other Co", "aumu", 0x0002_0000).replace(
+        "</array>",
+        "<dict><key>type</key><string>aumf</string><key>subtype</key><string>Mfx2</string>\
+         <key>manufacturer</key><string>Othr</string><key>name</key><string>Other Co: MultiSynth FX</string></dict></array>",
+    );
+    mac_bundle(&au, "MultiSynth", "component", &multi)?;
+    mac_bundle(
+        &au,
+        "Legacy",
+        "component",
+        &bundle_plist("Legacy", "1.0", "Copyright 2009 Old Labs"),
+    )?;
+    fs::create_dir_all(au.join("NoPlist.component/Contents/MacOS"))?;
+
+    let vst2 = base.join("vst2");
+    vst2_so(&vst2, "Wobble", true)?;
+    vst2_so(&vst2, "libhelper", false)?;
+    vst2_so(&vst2, "Bridged", true)?;
+    write(&vst2.join("Bridged.dll"), fake::pe(0x8664))?;
+    write(&vst2.join("Lone.dll"), fake::pe(0x014c))?;
+    // Carla-style folder named *.vst without Contents/: descended into.
+    vst2_so(&vst2.join("carla.vst"), "CarlaRack", true)?;
+    mac_bundle(
+        &vst2,
+        "MacVst",
+        "vst",
+        &bundle_plist(
+            "MacVst",
+            "3.1",
+            "© 2020 Mac Vendor Inc. All rights reserved.",
+        ),
+    )?;
+    // A VST3 bundle in a VST2 root: neither listed nor descended into.
+    vst3_bundle(&vst2, "Stray", None)?;
+
+    mac_bundle(
+        &base.join("vst3"),
+        "PlistOnly",
+        "vst3",
+        &bundle_plist("PlistOnly", "5.0.1", "© 2022 Plist Audio"),
+    )?;
+    mac_bundle(
+        &base.join("clap"),
+        "MacClap",
+        "clap",
+        &bundle_plist("MacClap", "0.9", ""),
+    )?;
     Ok(())
 }

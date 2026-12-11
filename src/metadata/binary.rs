@@ -57,6 +57,34 @@ pub fn sniff_file(path: &Path) -> io::Result<Option<BinInfo>> {
     Ok(sniff(&buf))
 }
 
+/// Does the file contain any of `needles` within its first `limit` bytes?
+/// Streams in chunks with overlap, so memory stays small for large binaries.
+pub fn file_contains(path: &Path, needles: &[&[u8]], limit: u64) -> io::Result<bool> {
+    let longest = needles.iter().map(|n| n.len()).max().unwrap_or(0);
+    if longest == 0 {
+        return Ok(false);
+    }
+    let mut f = File::open(path)?.take(limit);
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut carry = 0usize;
+    loop {
+        let n = f.read(&mut buf[carry..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let window = &buf[..carry + n];
+        if needles
+            .iter()
+            .any(|nd| window.windows(nd.len()).any(|w| w == *nd))
+        {
+            return Ok(true);
+        }
+        carry = (longest - 1).min(window.len());
+        let start = window.len() - carry;
+        buf.copy_within(start..start + carry, 0);
+    }
+}
+
 fn elf(b: &[u8]) -> Option<BinInfo> {
     let le = match *b.get(5)? {
         1 => true,
@@ -219,6 +247,20 @@ mod tests {
         let mut b = fake::pe(0x8664);
         b[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(sniff(&b).is_none());
+    }
+
+    #[test]
+    fn file_contains_finds_needles_across_chunk_boundaries() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("bin");
+        // Place the needle straddling the 256 KiB chunk boundary.
+        let mut data = vec![0u8; 256 * 1024 - 5];
+        data.extend_from_slice(b"VSTPluginMain");
+        data.extend(vec![0u8; 100]);
+        std::fs::write(&f, &data).unwrap();
+        assert!(file_contains(&f, &[b"VSTPluginMain"], u64::MAX).unwrap());
+        assert!(!file_contains(&f, &[b"nothere"], u64::MAX).unwrap());
+        assert!(!file_contains(&f, &[b"VSTPluginMain"], 1000).unwrap());
     }
 
     #[test]

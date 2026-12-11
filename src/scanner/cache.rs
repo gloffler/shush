@@ -11,7 +11,7 @@ use crate::metadata::hash::TreeStats;
 use crate::model::Plugin;
 
 /// Bump when parsing changes so stale metadata is re-extracted.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CacheEntry {

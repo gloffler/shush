@@ -60,6 +60,9 @@ pub fn parse(path: &Path) -> Parsed {
             }
         }
     }
+    // macOS bundles (and older SDK builds without moduleinfo.json) describe
+    // themselves in Info.plist; use it to fill whatever is still missing.
+    p.apply_info_plist(path);
     if p.archs.is_empty() {
         p.broken = Some("no plugin binary found in Contents/".into());
     }

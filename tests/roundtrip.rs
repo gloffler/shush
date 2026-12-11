@@ -340,3 +340,38 @@ fn remove_respects_the_guard() {
     assert!(plan.steps.is_empty());
     assert!(p.path.exists());
 }
+
+#[test]
+fn au_vst2_and_mac_bundles_roundtrip() {
+    let t = tempfile::tempdir().unwrap();
+    fixtures::formats_tree(t.path()).unwrap();
+    let cfg = fixtures::config(t.path());
+    let engine = Engine::new(&cfg, Options::default());
+    let ps = scan(&cfg);
+    let targets: Vec<&Plugin> = ps
+        .iter()
+        .filter(|p| {
+            p.format == Format::Au
+                || p.format == Format::Vst2
+                || p.path.extension().is_some_and(|e| e == "vst3")
+        })
+        .filter(|p| !p.status.is_broken())
+        .collect();
+    assert!(targets.len() >= 8, "{}", targets.len());
+    let before: Vec<(String, String)> = targets
+        .iter()
+        .map(|p| (p.path.display().to_string(), hash_tree(&p.path).unwrap()))
+        .collect();
+    let report = engine
+        .execute(&engine.plan(Action::Disable, &targets))
+        .unwrap();
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(report.done.len(), targets.len());
+    for (path, _) in &before {
+        assert!(!Path::new(path).exists(), "{path}");
+    }
+    engine.execute(&engine.plan_undo().unwrap()).unwrap();
+    for (path, hash) in &before {
+        assert_eq!(&hash_tree(Path::new(path)).unwrap(), hash, "{path}");
+    }
+}
