@@ -26,7 +26,41 @@ fn str_field(v: &Value, key: &str) -> Option<String> {
         .map(String::from)
 }
 
+/// Max `{`/`[` nesting accepted before handing text to the (recursive) parser.
+const MAX_JSON_DEPTH: usize = 64;
+
+/// Nesting depth of brackets outside of strings. Comments are not skipped,
+/// which can only over-estimate.
+fn json_depth(text: &str) -> usize {
+    let (mut depth, mut max, mut quote, mut escaped) = (0usize, 0usize, None, false);
+    for c in text.chars() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '{' | '[' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            '}' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
 pub fn parse(text: &str) -> Result<ModuleInfo, String> {
+    if json_depth(text) > MAX_JSON_DEPTH {
+        return Err("nesting too deep".into());
+    }
     let root: Value = json5::from_str(text).map_err(|e| e.to_string())?;
     if !root.is_object() {
         return Err("top level is not an object".into());
@@ -121,6 +155,21 @@ mod tests {
         // Wrong types are ignored, not errors.
         let m = parse(r#"{"Name": 5, "Classes": "nope", "Factory Info": []}"#).unwrap();
         assert_eq!(m, ModuleInfo::default());
+    }
+
+    #[test]
+    fn deep_nesting_is_rejected_without_overflow() {
+        let deep = format!("{}{}", "[".repeat(200_000), "]".repeat(200_000));
+        let r = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || parse(&deep))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(r, Err("nesting too deep".into()));
+        // Brackets inside strings don't count.
+        let s = format!(r#"{{"Name": "{}"}}"#, "[".repeat(1000));
+        assert!(parse(&s).is_ok());
     }
 
     #[test]
