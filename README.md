@@ -52,7 +52,8 @@
 - **Fast parallel scanning with smart caching** — scans across all CPU cores and caches results in `index.json`, invalidating entries only when size, file count, or newest mtime changes (and reusing cache hits across disable/enable moves).
 - **Fuzzy search & structured queries** — powered by `nucleo-matcher` for instant fuzzy matching on name and vendor, combinable with `field:value` filters and natural version sorting (`1.10` > `1.9`).
 - **Reversible disable / enable** — moves plugins out of DAW scan paths into a shush-managed directory, tracks original paths in `manifest.json`, records every batch in an append-only `journal.jsonl`, and reverses operations with `u` or `shush undo`.
-- **TUI + scriptable CLI** — browse interactively in `ratatui` or automate with `list --json`, `scan`, `disable`, `enable`, `undo`, and `--dry-run`.
+- **Trash, never delete** — `x` / `shush remove` moves plugins to the system trash (freedesktop / Finder / Recycle Bin); undo restores them where the OS allows.
+- **TUI + scriptable CLI** — browse interactively in `ratatui` or automate with `list --json`, `scan`, `disable`, `enable`, `remove`, `undo`, and `--dry-run`.
 - **Adaptive 16-color palette** — uses only named ANSI colors plus bold, dim, and reverse video so it follows your terminal's dark or light theme (with `mono`, `--no-color`, and `NO_COLOR` support).
 
 ---
@@ -94,6 +95,7 @@ shush list [-f vst3] [-q QUERY] [-s SORT] [--json]
 shush scan [--no-cache]                         # rescan roots and refresh cache
 shush disable <ID|PREFIX|NAME>...               # move plugins to disabled dir
 shush enable  <ID|PREFIX|NAME>...               # restore plugins to original paths
+shush remove  <ID|PREFIX|NAME>...               # move to the system trash (aliases: delete, rm, trash)
 shush undo                                      # reverse the last batch
 ```
 
@@ -104,7 +106,7 @@ shush undo                                      # reverse the last batch
 | `--allow-system` | Permit modifying plugins under system paths (`/usr`, `/Library`, `/opt`, …) |
 | `--no-color` | Disable ANSI colors (also respects `NO_COLOR`) |
 
-**Target matching:** `disable` and `enable` accept a full 10-char hex ID, a unique ID prefix (4+ hex chars), or a case-insensitive exact plugin name.
+**Target matching:** `disable`, `enable` and `remove` accept a full 10-char hex ID, a unique ID prefix (4+ hex chars), or a case-insensitive exact plugin name.
 
 **Exit codes:** `0` success · `1` error · `2` partial completion (one or more items skipped or failed partway).
 
@@ -161,6 +163,7 @@ vendor:acme format:clap    # Acme plugins in CLAP format
 | <kbd>Space</kbd> | Mark / unmark plugin |
 | <kbd>a</kbd> | Mark / unmark all visible |
 | <kbd>d</kbd> / <kbd>e</kbd> | Disable / enable marked (or selected) |
+| <kbd>x</kbd> / <kbd>Del</kbd> | Move marked (or selected) to trash |
 | <kbd>u</kbd> | Undo last operation |
 | <kbd>!</kbd> | Unlock / lock system paths |
 | <kbd>?</kbd> / <kbd>q</kbd> | Help overlay / quit |
@@ -175,7 +178,7 @@ vendor:acme format:clap    # Acme plugins in CLAP format
 
 Audio plugin libraries represent years of projects and licenses. `shush` is built around six non-negotiable invariants:
 
-1. **Nothing is ever deleted.** Disabling moves a bundle to `<data_dir>/disabled/<format>/<id>/` where DAWs won't scan it, recording its original path in `manifest.json`. Enabling moves it right back.
+1. **Nothing is ever deleted.** Disabling moves a bundle to `<data_dir>/disabled/<format>/<id>/` where DAWs won't scan it, recording its original path in `manifest.json`. Enabling moves it right back. Removing moves it to the **system trash** (freedesktop trash on Linux, Finder on macOS, Recycle Bin on Windows). There is no permanent-delete code path. Undo restores from the trash on Linux and Windows. macOS doesn't let programs restore from the Trash, so `shush` warns before the removal and you use Finder's **Put Back**.
 2. **Plan, confirm, and journal.** Every mutation is planned first without touching disk. The TUI shows every exact `from → to` path in a confirmation overlay (and `--dry-run` prints the same plan). Completed moves are appended to `journal.jsonl` so `u` / `shush undo` can reverse the entire last batch.
 3. **Atomic & verified moves.** On the same filesystem, moves are a single `rename(2)`. Across filesystems, `shush` copies to a hidden `.shush-tmp` sibling, verifies full directory-tree equality via **BLAKE3**, renames it into place, and only then removes the original. If verification fails, the original is untouched.
 4. **Root-jailed & symlink-safe.** Every source and destination is verified by `Guard` against canonicalized parent directories so traversal or symlinked folders cannot escape the configured plugin roots or disabled directory. Symlinks are never followed during scans or moves — a symlinked plugin is moved as a link.
@@ -249,7 +252,7 @@ cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D wa
 | **1 (MVP)** | VST3 + CLAP scanning (Linux & macOS), TUI browse/search/detail, disable/enable, journal + undo, core CLI | ✅ Done |
 | **2** | AU (`Info.plist`), VST2, macOS polish | Planned |
 | **3** | Health checks (duplicates, arch mismatch, 32-bit, orphans), group views, yabridge detection | Planned |
-| **4** | Safe removal to system trash (Freedesktop / Finder) | Planned |
+| **4** | Safe removal to system trash (Freedesktop / Finder) | ✅ Done (pulled forward) |
 | **5** | Inventory export (JSON / CSV / Markdown) | Planned |
 | **6** | Full CLI (`check`, `export`) | Planned |
 | **7** | LV2 (`--features lv2`), Windows paths | Planned |
