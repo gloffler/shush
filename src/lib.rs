@@ -2,6 +2,7 @@
 //!
 //! All core logic lives in this library so it can be tested without the TUI.
 
+pub mod cli;
 pub mod config;
 pub mod display;
 pub mod metadata;
