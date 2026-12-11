@@ -6,6 +6,7 @@ pub mod fsmove;
 pub mod guard;
 pub mod journal;
 pub mod manifest;
+pub mod trash;
 
 use std::fs;
 use std::io::{self, Write};

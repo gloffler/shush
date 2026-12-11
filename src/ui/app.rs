@@ -29,6 +29,8 @@ pub struct Pending {
     pub title: String,
     pub plan: Plan,
     pub scroll: u16,
+    /// Removal: drawn with an alarming border.
+    pub danger: bool,
 }
 
 #[derive(Debug)]
@@ -248,14 +250,16 @@ impl App {
             );
         }
         let n = plan.steps.len();
+        let plural = if n == 1 { "" } else { "s" };
+        let title = match action {
+            Action::Remove => format!("Move {n} plugin{plural} to the trash?"),
+            _ => format!("{} {n} plugin{plural}?", capitalize(action.as_str())),
+        };
         self.mode = Mode::Confirm(Pending {
-            title: format!(
-                "{} {n} plugin{}?",
-                capitalize(action.as_str()),
-                if n == 1 { "" } else { "s" }
-            ),
+            title,
             plan,
             scroll: 0,
+            danger: action == Action::Remove,
         });
     }
 
@@ -279,6 +283,7 @@ impl App {
                     title: "Undo the last operation?".into(),
                     plan,
                     scroll: 0,
+                    danger: false,
                 })
             }
             Err(e) => self.msg(MsgKind::Error, format!("{e:#}")),
@@ -299,12 +304,21 @@ impl App {
     /// Reflect completed moves immediately; the follow-up rescan confirms them.
     fn apply_report(&mut self, report: &Report) {
         for step in &report.done {
-            if let Some(p) = self.plugins.iter_mut().find(|p| p.id == step.id) {
-                p.path = step.to.clone();
-                p.status = match step.action {
-                    Action::Disable => Status::Disabled,
-                    Action::Enable => Status::Active,
-                };
+            let at = |p: &Plugin| p.id == step.id && p.path == step.from;
+            match (step.action, &step.to) {
+                (Action::Remove, _) => self.plugins.retain(|p| !at(p)),
+                (action, Some(to)) => {
+                    if let Some(p) = self.plugins.iter_mut().find(|p| at(p)) {
+                        p.path = to.clone();
+                        p.status = if action == Action::Disable {
+                            Status::Disabled
+                        } else {
+                            Status::Active
+                        };
+                    }
+                }
+                // Restored items reappear with the follow-up rescan.
+                _ => {}
             }
             self.marked.remove(&step.id);
         }
@@ -441,6 +455,7 @@ impl App {
             }
             KeyCode::Char('d') => self.propose(Action::Disable),
             KeyCode::Char('e') => self.propose(Action::Enable),
+            KeyCode::Char('x') | KeyCode::Delete => self.propose(Action::Remove),
             KeyCode::Char('u') => self.propose_undo(),
             KeyCode::Char('r') => {
                 self.start_scan();
@@ -587,6 +602,30 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn x_moves_to_trash_after_confirmation() {
+        let t = tempfile::tempdir().unwrap();
+        let mut a = app(t.path());
+        a.engine = Engine::new(&a.cfg, Options::default()).with_trash(Box::new(
+            crate::ops::trash::DirTrash::new(t.path().join("trash")),
+        ));
+        type_str(&mut a, "/nested");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let before = a.plugins.len();
+        a.on_key(key('x'));
+        let Mode::Confirm(p) = &a.mode else {
+            panic!("expected confirm")
+        };
+        assert!(p.danger);
+        assert!(p.title.contains("trash"));
+        a.on_key(key('y'));
+        assert_eq!(a.plugins.len(), before - 1);
+        assert!(!t.path().join("vst3/Vendor Folder/Nested.vst3").exists());
+        a.on_key(key('u'));
+        a.on_key(key('y'));
+        assert!(t.path().join("vst3/Vendor Folder/Nested.vst3").exists());
     }
 
     #[test]

@@ -304,6 +304,7 @@ fn draw_hints(f: &mut Frame, app: &App, area: Rect) {
             ("space", "mark"),
             ("d", "disable"),
             ("e", "enable"),
+            ("x", "trash"),
             ("u", "undo"),
             ("s/S", "sort"),
             ("f", "format"),
@@ -350,6 +351,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("a", "mark / unmark all visible"),
     ("d", "disable marked (or selected) plugins"),
     ("e", "enable marked (or selected) plugins"),
+    (
+        "x / Delete",
+        "move marked (or selected) plugins to the trash",
+    ),
     ("u", "undo the last operation"),
     ("r", "rescan plugin folders"),
     ("!", "unlock / lock system paths (/usr, /Library …)"),
@@ -375,7 +380,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         t.dim,
     )));
     lines.push(Line::from(Span::styled(
-        "  Disabled plugins are moved to shush's data dir, never deleted.",
+        "  Nothing is ever deleted: d moves plugins to shush's data dir, x to the system trash.",
         t.dim,
     )));
     f.render_widget(Clear, area);
@@ -411,6 +416,10 @@ fn draw_confirm(f: &mut Frame, app: &App) {
             });
         }
     }
+    for note in &p.plan.notes {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(format!("Note: {note}"), t.warn)));
+    }
     if !p.plan.skipped.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
@@ -433,7 +442,7 @@ fn draw_confirm(f: &mut Frame, app: &App) {
         Paragraph::new(lines)
             .block(
                 Block::bordered()
-                    .border_style(t.warn)
+                    .border_style(if p.danger { t.err } else { t.warn })
                     .title(Span::styled(format!(" {} ", p.title), t.title)),
             )
             .wrap(Wrap { trim: false })

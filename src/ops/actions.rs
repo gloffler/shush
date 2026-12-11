@@ -1,9 +1,9 @@
-//! Disable / enable / undo, as plan-then-execute.
+//! Disable / enable / remove (to trash) / undo, as plan-then-execute.
 //!
 //! `plan_*` never touches the filesystem; it returns the exact steps (and the
 //! items it will skip, with reasons). The TUI confirmation screen and
 //! `--dry-run` both show these steps verbatim. `execute` performs them,
-//! updating the manifest and journal after each successful move.
+//! updating the manifest and journal after each successful step.
 
 use std::fmt;
 use std::fs;
@@ -16,6 +16,7 @@ use super::guard::Guard;
 use super::journal::{Action, Entry, Journal, Op};
 use super::manifest::{Manifest, ManifestEntry};
 use super::now_secs;
+use super::trash::{TrashBackend, default_backend};
 use crate::config::Config;
 use crate::model::{Format, Plugin, Status};
 
@@ -33,29 +34,43 @@ pub struct Step {
     pub id: String,
     pub name: String,
     pub format: Format,
+    /// The plugin's path. For `Restore`, where it will be restored to.
     pub from: PathBuf,
-    pub to: PathBuf,
+    /// Destination of a move (`Disable` / `Enable`); `None` for trash steps.
+    pub to: Option<PathBuf>,
+    /// Manifest entry carried by trash steps of disabled plugins.
+    pub manifest: Option<ManifestEntry>,
     /// Journal seq this step reverses (undo steps only).
     pub undoes: Option<u64>,
 }
 
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let undo = if self.undoes.is_some() { "undo: " } else { "" };
         let verb = match (self.action, self.undoes.is_some()) {
             (Action::Disable, false) => "disable",
             (Action::Enable, false) => "enable",
-            (Action::Disable, true) => "undo: re-disable",
-            (Action::Enable, true) => "undo: restore",
+            (Action::Disable, true) => "re-disable",
+            (Action::Enable, true) => "restore",
+            (Action::Remove, false) => "remove",
+            (Action::Remove, true) => "re-remove",
+            (Action::Restore, _) => "restore from trash",
         };
         write!(
             f,
-            "{verb} {} ({}) [{}]\n    move {}\n      →  {}",
-            self.name,
-            self.format,
-            self.id,
-            self.from.display(),
-            self.to.display()
-        )
+            "{undo}{verb} {} ({}) [{}]",
+            self.name, self.format, self.id
+        )?;
+        match (self.action, &self.to) {
+            (Action::Restore, _) => write!(f, "\n    trash  →  {}", self.from.display()),
+            (_, Some(to)) => write!(
+                f,
+                "\n    move {}\n      →  {}",
+                self.from.display(),
+                to.display()
+            ),
+            (_, None) => write!(f, "\n    move {}\n      →  trash", self.from.display()),
+        }
     }
 }
 
@@ -64,6 +79,8 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// (plugin name, reason) for items that will not be touched.
     pub skipped: Vec<(String, String)>,
+    /// Things the user should know before confirming.
+    pub notes: Vec<String>,
 }
 
 impl Plan {
@@ -79,6 +96,9 @@ impl fmt::Display for Plan {
         }
         for (name, why) in &self.skipped {
             writeln!(f, "skip {name}: {why}")?;
+        }
+        for n in &self.notes {
+            writeln!(f, "note: {n}")?;
         }
         Ok(())
     }
@@ -96,18 +116,30 @@ pub struct Engine {
     manifest_path: PathBuf,
     journal: Journal,
     guard: Guard,
+    trash: Box<dyn TrashBackend>,
     pub opts: Options,
 }
 
+fn label(p: &Plugin) -> String {
+    format!("{} ({})", p.name, p.format)
+}
+
 impl Engine {
+    /// Engine using the system trash (or `$SHUSH_TRASH_DIR`).
     pub fn new(cfg: &Config, opts: Options) -> Engine {
         Engine {
             disabled_dir: cfg.disabled_dir(),
             manifest_path: cfg.manifest_path(),
             journal: Journal::new(cfg.journal_path()),
             guard: Guard::new(cfg, opts.allow_system),
+            trash: default_backend(),
             opts,
         }
+    }
+
+    pub fn with_trash(mut self, trash: Box<dyn TrashBackend>) -> Engine {
+        self.trash = trash;
+        self
     }
 
     pub fn journal(&self) -> &Journal {
@@ -130,18 +162,33 @@ impl Engine {
 
     pub fn plan(&self, action: Action, plugins: &[&Plugin]) -> Plan {
         let mut plan = Plan::default();
+        let manifest = Manifest::load(&self.manifest_path);
         for p in plugins {
-            match self.plan_one(action, p) {
+            let step = match (action, &manifest) {
+                (Action::Remove, Err(e)) => Err(format!("{e:#}")),
+                (Action::Remove, Ok(m)) => self.plan_remove(p, m),
+                (Action::Restore, _) => Err("restore is only available through undo".into()),
+                _ => self.plan_move(action, p),
+            };
+            match step {
                 Ok(step) => plan.steps.push(step),
-                Err(why) => plan
-                    .skipped
-                    .push((format!("{} ({})", p.name, p.format), why)),
+                Err(why) => plan.skipped.push((label(p), why)),
+            }
+        }
+        if action == Action::Remove && !plan.is_empty() {
+            plan.notes.push(format!(
+                "items go to {}; nothing is deleted",
+                self.trash.describe()
+            ));
+            if let Some(why) = self.trash.restore_unsupported() {
+                plan.notes
+                    .push(format!("this cannot be undone by shush ({why})"));
             }
         }
         plan
     }
 
-    fn plan_one(&self, action: Action, p: &Plugin) -> Result<Step, String> {
+    fn plan_move(&self, action: Action, p: &Plugin) -> Result<Step, String> {
         let to = match action {
             Action::Disable => {
                 if p.status == Status::Disabled {
@@ -158,6 +205,7 @@ impl Engine {
                 }
                 p.original_path.clone()
             }
+            Action::Remove | Action::Restore => unreachable!("handled by plan()"),
         };
         self.check_move(&p.path, &to)?;
         Ok(Step {
@@ -166,7 +214,28 @@ impl Engine {
             name: p.name.clone(),
             format: p.format,
             from: p.path.clone(),
-            to,
+            to: Some(to),
+            manifest: None,
+            undoes: None,
+        })
+    }
+
+    fn plan_remove(&self, p: &Plugin, manifest: &Manifest) -> Result<Step, String> {
+        if fs::symlink_metadata(&p.path).is_err() {
+            return Err(format!("{} no longer exists", p.path.display()));
+        }
+        self.guard.check(&p.path).map_err(|e| e.to_string())?;
+        Ok(Step {
+            action: Action::Remove,
+            id: p.id.clone(),
+            name: p.name.clone(),
+            format: p.format,
+            from: p.path.clone(),
+            to: None,
+            manifest: p
+                .is_disabled()
+                .then(|| manifest.get(&p.id).cloned())
+                .flatten(),
             undoes: None,
         })
     }
@@ -185,32 +254,71 @@ impl Engine {
     /// Plan reversing the most recent not-yet-undone batch.
     pub fn plan_undo(&self) -> Result<Plan> {
         let mut plan = Plan::default();
-        for e in self.journal.pending_undo()? {
-            let Op::Move {
-                action,
-                id,
-                name,
-                format,
-                from,
-                to,
-            } = e.op;
-            let step = Step {
-                action: action.inverse(),
-                id,
-                name,
-                format,
-                from: to,
-                to: from,
-                undoes: Some(e.seq),
+        let can_restore = self.trash.restore_unsupported().is_none();
+        let pending = self
+            .journal
+            .pending_undo_where(|e| can_restore || !matches!(e.op, Op::Trash { .. }))?;
+        for e in pending {
+            let step = match e.op {
+                Op::Move {
+                    action,
+                    id,
+                    name,
+                    format,
+                    from,
+                    to,
+                } => Step {
+                    action: action.inverse(),
+                    id,
+                    name,
+                    format,
+                    from: to,
+                    to: Some(from),
+                    manifest: None,
+                    undoes: Some(e.seq),
+                },
+                Op::Trash {
+                    action,
+                    id,
+                    name,
+                    format,
+                    path,
+                    manifest,
+                } => Step {
+                    action: action.inverse(),
+                    id,
+                    name,
+                    format,
+                    from: path,
+                    to: None,
+                    manifest,
+                    undoes: Some(e.seq),
+                },
             };
-            match self.check_move(&step.from, &step.to) {
+            let check = match (&step.action, &step.to) {
+                (_, Some(to)) => self.check_move(&step.from, to),
+                (Action::Restore, None) => self.check_restore(&step.from),
+                (_, None) => self.guard.check(&step.from).map_err(|e| e.to_string()),
+            };
+            match check {
                 Ok(()) => plan.steps.push(step),
                 Err(why) => plan
                     .skipped
                     .push((format!("{} ({})", step.name, step.format), why)),
             }
         }
+        if let Some(why) = self.trash.restore_unsupported() {
+            plan.notes
+                .push(format!("removals are not undone here ({why})"));
+        }
         Ok(plan)
+    }
+
+    fn check_restore(&self, to: &Path) -> Result<(), String> {
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(format!("{} already exists", to.display()));
+        }
+        self.guard.check(to).map_err(|e| e.to_string())
     }
 
     /// Execute a plan. Stops at the first failure; completed steps stay
@@ -236,43 +344,78 @@ impl Engine {
         Ok(report)
     }
 
+    /// Remove `<disabled>/<format>/<id>/` once it is empty.
+    fn drop_empty_id_dir(&self, path: &Path) {
+        if let Some(id_dir) = path.parent()
+            && id_dir.starts_with(&self.disabled_dir)
+        {
+            let _ = fs::remove_dir(id_dir);
+        }
+    }
+
     fn run_step(&self, step: &Step, manifest: &mut Manifest, seq: u64, batch: u64) -> Result<()> {
         self.guard.check(&step.from)?;
-        self.guard.check(&step.to)?;
-        move_path(&step.from, &step.to, self.opts.force_copy)?;
-        match step.action {
-            Action::Disable => manifest.insert(ManifestEntry {
-                id: step.id.clone(),
-                format: step.format,
-                original_path: step.from.clone(),
-                disabled_path: step.to.clone(),
-                disabled_at: now_secs(),
-            }),
-            Action::Enable => {
-                manifest.remove(&step.id);
-                // Drop the now-empty `<disabled>/<format>/<id>/` folder.
-                if let Some(id_dir) = step.from.parent()
-                    && id_dir.starts_with(&self.disabled_dir)
-                {
-                    let _ = fs::remove_dir(id_dir);
+        let op = match (step.action, &step.to) {
+            (Action::Disable | Action::Enable, Some(to)) => {
+                self.guard.check(to)?;
+                move_path(&step.from, to, self.opts.force_copy)?;
+                if step.action == Action::Disable {
+                    manifest.insert(ManifestEntry {
+                        id: step.id.clone(),
+                        format: step.format,
+                        original_path: step.from.clone(),
+                        disabled_path: to.clone(),
+                        disabled_at: now_secs(),
+                    });
+                } else {
+                    manifest.remove(&step.id);
+                    self.drop_empty_id_dir(&step.from);
+                }
+                Op::Move {
+                    action: step.action,
+                    id: step.id.clone(),
+                    name: step.name.clone(),
+                    format: step.format,
+                    from: step.from.clone(),
+                    to: to.clone(),
                 }
             }
-        }
+            (Action::Remove, None) => {
+                self.trash.trash(&step.from)?;
+                if step.manifest.is_some() {
+                    manifest.remove(&step.id);
+                }
+                self.drop_empty_id_dir(&step.from);
+                self.trash_op(step)
+            }
+            (Action::Restore, None) => {
+                self.trash.restore(&step.from)?;
+                if let Some(m) = &step.manifest {
+                    manifest.insert(m.clone());
+                }
+                self.trash_op(step)
+            }
+            _ => anyhow::bail!("malformed step: {step}"),
+        };
         manifest.save(&self.manifest_path)?;
         self.journal.append(&Entry {
             seq,
             ts: now_secs(),
             batch,
             undoes: step.undoes,
-            op: Op::Move {
-                action: step.action,
-                id: step.id.clone(),
-                name: step.name.clone(),
-                format: step.format,
-                from: step.from.clone(),
-                to: step.to.clone(),
-            },
+            op,
         })?;
         Ok(())
+    }
+
+    fn trash_op(&self, step: &Step) -> Op {
+        Op::Trash {
+            action: step.action,
+            id: step.id.clone(),
+            name: step.name.clone(),
+            format: step.format,
+            path: step.from.clone(),
+            manifest: step.manifest.clone(),
+        }
     }
 }

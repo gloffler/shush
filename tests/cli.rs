@@ -17,6 +17,8 @@ fn setup() -> tempfile::TempDir {
 fn shush(base: &Path) -> Command {
     let mut c = Command::cargo_bin("shush").unwrap();
     c.arg("--config").arg(base.join("config.toml"));
+    // Never touch the real trash from tests.
+    c.env("SHUSH_TRASH_DIR", base.join("trash"));
     c
 }
 
@@ -115,4 +117,29 @@ fn bad_config_is_reported() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("invalid config file"));
+}
+
+#[test]
+fn remove_and_undo() {
+    let t = setup();
+    let base = t.path();
+    let id = wobble_vst3_id(base);
+    shush(base)
+        .args(["delete", &id, "--dry-run"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("→  trash")
+                .and(predicate::str::contains("nothing is deleted")),
+        );
+    assert!(base.join("vst3/Wobble.vst3").exists());
+    shush(base).args(["remove", &id]).assert().success();
+    assert!(!base.join("vst3/Wobble.vst3").exists());
+    assert!(base.join("trash/files").read_dir().unwrap().count() == 1);
+    shush(base)
+        .arg("undo")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("restore from trash Wobble"));
+    assert!(base.join("vst3/Wobble.vst3").exists());
 }

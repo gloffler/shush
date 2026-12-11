@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use super::manifest::ManifestEntry;
 use crate::model::Format;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,10 @@ use crate::model::Format;
 pub enum Action {
     Disable,
     Enable,
+    /// Move to the trash.
+    Remove,
+    /// Bring back from the trash (only as an undo of `Remove`).
+    Restore,
 }
 
 impl Action {
@@ -25,6 +30,8 @@ impl Action {
         match self {
             Action::Disable => Action::Enable,
             Action::Enable => Action::Disable,
+            Action::Remove => Action::Restore,
+            Action::Restore => Action::Remove,
         }
     }
 
@@ -32,6 +39,8 @@ impl Action {
         match self {
             Action::Disable => "disable",
             Action::Enable => "enable",
+            Action::Remove => "remove",
+            Action::Restore => "restore",
         }
     }
 }
@@ -46,6 +55,17 @@ pub enum Op {
         format: Format,
         from: PathBuf,
         to: PathBuf,
+    },
+    /// Moved to (`Remove`) or restored from (`Restore`) the trash.
+    Trash {
+        action: Action,
+        id: String,
+        name: String,
+        format: Format,
+        path: PathBuf,
+        /// Manifest entry of a disabled plugin, re-created on restore.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manifest: Option<ManifestEntry>,
     },
 }
 
@@ -127,11 +147,17 @@ impl Journal {
     /// The not-yet-undone entries of the most recent batch that still has any,
     /// in reverse order (the order they must be undone in).
     pub fn pending_undo(&self) -> Result<Vec<Entry>> {
+        self.pending_undo_where(|_| true)
+    }
+
+    /// Like `pending_undo`, ignoring entries for which `undoable` is false
+    /// (e.g. trash removals on a platform where shush cannot restore).
+    pub fn pending_undo_where(&self, undoable: impl Fn(&Entry) -> bool) -> Result<Vec<Entry>> {
         let entries = self.read()?;
         let undone: HashSet<u64> = entries.iter().filter_map(|e| e.undoes).collect();
         let open: Vec<&Entry> = entries
             .iter()
-            .filter(|e| e.undoes.is_none() && !undone.contains(&e.seq))
+            .filter(|e| e.undoes.is_none() && !undone.contains(&e.seq) && undoable(e))
             .collect();
         let Some(last_batch) = open.iter().map(|e| e.batch).max() else {
             return Ok(Vec::new());

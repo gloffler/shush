@@ -200,3 +200,143 @@ fn plugins_outside_roots_are_refused() {
     assert!(plan.skipped[0].1.contains("outside"), "{plan}");
     assert!(Path::new(&p.path).exists());
 }
+
+// ---- remove (trash) --------------------------------------------------------
+
+use shush::ops::trash::{DirTrash, TrashBackend};
+
+fn trash_engine(cfg: &Config, base: &Path) -> Engine {
+    Engine::new(cfg, Options::default()).with_trash(Box::new(DirTrash::new(base.join("trash"))))
+}
+
+#[test]
+fn remove_goes_to_trash_and_undo_restores() {
+    let (t, cfg) = setup();
+    let engine = trash_engine(&cfg, t.path());
+    let original = t.path().join("vst3/Wobble.vst3");
+    let hash_before = hash_tree(&original).unwrap();
+
+    let ps = scan(&cfg);
+    let plan = engine.plan(Action::Remove, &[find(&ps, "Wobble")]);
+    assert_eq!(plan.steps.len(), 1);
+    assert!(
+        plan.notes.iter().any(|n| n.contains("nothing is deleted")),
+        "{plan}"
+    );
+    assert!(engine.execute(&plan).unwrap().failed.is_none());
+    assert!(!original.exists());
+    assert!(scan(&cfg).iter().all(|p| p.path != original));
+    // The bytes still exist in the trash.
+    assert!(fs::read_dir(t.path().join("trash/files")).unwrap().count() == 1);
+
+    let undo = engine.plan_undo().unwrap();
+    assert_eq!(undo.steps[0].action, Action::Restore);
+    assert!(engine.execute(&undo).unwrap().failed.is_none());
+    assert_eq!(hash_tree(&original).unwrap(), hash_before);
+}
+
+#[test]
+fn removing_a_disabled_plugin_restores_its_manifest_on_undo() {
+    let (t, cfg) = setup();
+    let engine = trash_engine(&cfg, t.path());
+    let ps = scan(&cfg);
+    engine
+        .execute(&engine.plan(Action::Disable, &[find(&ps, "Wobble")]))
+        .unwrap();
+    let ps = scan(&cfg);
+    let w = find(&ps, "Wobble");
+    let id = w.id.clone();
+    let report = engine.execute(&engine.plan(Action::Remove, &[w])).unwrap();
+    assert!(report.failed.is_none());
+    assert!(
+        Manifest::load(&cfg.manifest_path())
+            .unwrap()
+            .get(&id)
+            .is_none()
+    );
+    assert!(!cfg.disabled_dir().join("vst3").join(&id).exists());
+
+    engine.execute(&engine.plan_undo().unwrap()).unwrap();
+    assert!(
+        Manifest::load(&cfg.manifest_path())
+            .unwrap()
+            .get(&id)
+            .is_some()
+    );
+    let w = find(&scan(&cfg), "Wobble").clone();
+    assert_eq!(w.status, Status::Disabled);
+    assert_eq!(w.original_path, t.path().join("vst3/Wobble.vst3"));
+    // ...and it can still be enabled afterwards.
+    engine.execute(&engine.plan(Action::Enable, &[&w])).unwrap();
+    assert!(t.path().join("vst3/Wobble.vst3").exists());
+}
+
+#[test]
+fn restore_refuses_to_overwrite() {
+    let (t, cfg) = setup();
+    let engine = trash_engine(&cfg, t.path());
+    let ps = scan(&cfg);
+    engine
+        .execute(&engine.plan(Action::Remove, &[find(&ps, "Wobble")]))
+        .unwrap();
+    fixtures::vst3_bundle(&t.path().join("vst3"), "Wobble", None).unwrap();
+    let undo = engine.plan_undo().unwrap();
+    assert!(undo.steps.is_empty());
+    assert!(undo.skipped[0].1.contains("already exists"));
+}
+
+/// Simulates the macOS Trash: trashing works, restoring is not possible.
+struct NoRestore(DirTrash);
+
+impl TrashBackend for NoRestore {
+    fn trash(&self, path: &Path) -> anyhow::Result<()> {
+        self.0.trash(path)
+    }
+    fn restore(&self, _: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("unsupported")
+    }
+    fn restore_unsupported(&self) -> Option<&'static str> {
+        Some("use Finder")
+    }
+    fn describe(&self) -> String {
+        "test trash".into()
+    }
+}
+
+#[test]
+fn without_restore_support_undo_skips_removals_and_says_so() {
+    let (t, cfg) = setup();
+    let engine = Engine::new(&cfg, Options::default())
+        .with_trash(Box::new(NoRestore(DirTrash::new(t.path().join("trash")))));
+    let ps = scan(&cfg);
+    let nested = ps.iter().find(|p| p.name == "Nested Synth").unwrap();
+    engine
+        .execute(&engine.plan(Action::Disable, &[nested]))
+        .unwrap();
+    let ps = scan(&cfg);
+    let plan = engine.plan(Action::Remove, &[find(&ps, "Wobble")]);
+    assert!(
+        plan.notes.iter().any(|n| n.contains("cannot be undone")),
+        "{plan}"
+    );
+    engine.execute(&plan).unwrap();
+
+    // Undo reverses the disable (the last undoable operation), not the removal.
+    let undo = engine.plan_undo().unwrap();
+    assert_eq!(undo.steps.len(), 1);
+    assert_eq!(undo.steps[0].name, "Nested Synth");
+    assert!(undo.notes.iter().any(|n| n.contains("use Finder")));
+}
+
+#[test]
+fn remove_respects_the_guard() {
+    let (t, cfg) = setup();
+    let engine = trash_engine(&cfg, t.path());
+    let mut p = find(&scan(&cfg), "Wobble").clone();
+    let outside = t.path().join("outside");
+    fixtures::vst3_bundle(&outside, "Wobble", None).unwrap();
+    p.path = outside.join("Wobble.vst3");
+    let plan = engine.plan(Action::Remove, &[&p]);
+    assert!(plan.steps.is_empty());
+    assert!(p.path.exists());
+}

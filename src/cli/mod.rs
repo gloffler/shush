@@ -75,6 +75,13 @@ pub enum Command {
         #[arg(required = true)]
         targets: Vec<String>,
     },
+    /// Move plugins to the system trash (never a permanent delete)
+    #[command(visible_aliases = ["delete", "rm", "trash"])]
+    Remove {
+        /// Plugin ids, id prefixes, or exact names
+        #[arg(required = true)]
+        targets: Vec<String>,
+    },
     /// Reverse the last operation
     Undo,
 }
@@ -178,6 +185,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Enable { targets } => {
             return act(&cfg, opts, Action::Enable, &targets, &mut out);
+        }
+        Command::Remove { targets } => {
+            return act(&cfg, opts, Action::Remove, &targets, &mut out);
         }
         Command::Undo => {
             let engine = Engine::new(&cfg, opts);
@@ -284,6 +294,8 @@ pub fn resolve<'a>(plugins: &'a [Plugin], target: &str, action: Action) -> Resul
         .filter(|p| match action {
             Action::Disable => p.status != Status::Disabled,
             Action::Enable => p.status == Status::Disabled,
+            Action::Remove => true,
+            Action::Restore => false,
         })
         .collect();
     match (by_name.len(), applicable.len()) {
