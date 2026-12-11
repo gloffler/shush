@@ -437,7 +437,6 @@ impl App {
                 {
                     self.marked.insert(id);
                 }
-                self.move_by(1);
             }
             KeyCode::Char('a') => {
                 let visible: Vec<String> = self
