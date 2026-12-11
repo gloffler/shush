@@ -436,6 +436,7 @@ fn draw_confirm(f: &mut Frame, app: &App) {
                     .border_style(t.warn)
                     .title(Span::styled(format!(" {} ", p.title), t.title)),
             )
+            .wrap(Wrap { trim: false })
             .scroll((p.scroll, 0)),
         area,
     );
