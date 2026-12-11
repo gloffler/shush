@@ -8,104 +8,90 @@
       │  ┃  │
 ```
 
-**A fast, keyboard-driven TUI & CLI manager for audio plugins — without opening a DAW.**
+**Keep your DAW's plugin list clean — without opening a DAW, losing a license, or breaking an old session.**
 
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?style=flat-square&logo=rust&logoColor=white)](#install)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
+[![Formats](https://img.shields.io/badge/formats-VST3%20%C2%B7%20CLAP%20%C2%B7%20VST2%20%C2%B7%20AU-5c6bc0?style=flat-square)](#why-shush)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS-lightgrey?style=flat-square)](#configuration)
-[![Zero Execution](https://img.shields.io/badge/binaries-never%20executed-2ea44f?style=flat-square)](#safety-model)
+[![Zero Execution](https://img.shields.io/badge/plugins-never%20executed-2ea44f?style=flat-square)](#safety-promises)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?style=flat-square&logo=rust&logoColor=white)](#for-developers)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
 
-[Features](#highlights) · [Quick Start](#try-it-safely) · [Usage](#usage) · [Keybindings](#keybindings) · [Safety Model](#safety-model) · [Configuration](#configuration) · [Roadmap](#roadmap)
+[Why shush](#why-shush) · [Install](#install) · [Studio Workflows](#studio-workflows) · [Keybindings](#keybindings) · [Safety](#safety-promises) · [Configuration](#configuration) · [CLI & Scripting](#cli--scripting) · [For Developers](#for-developers) · [Roadmap](#roadmap)
 
 </div>
 
 ---
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="shush TUI: plugin list with details pane" width="900">
+  <img src="assets/screenshot.png" alt="shush TUI showing a plugin list with format, architecture, status, size, and a details pane" width="900">
 </p>
 
 > [!IMPORTANT]
-> **shush never loads or executes plugin binaries.** It inspects bundle layouts, `moduleinfo.json` and `Info.plist` metadata, and binary headers (ELF, Mach-O thin/universal, PE) only — so a broken, incompatible, or untrusted plugin can never crash or execute code.
+> **shush never loads or runs your plugins.** A broken, 32-bit, or incompatible plugin can freeze or crash a DAW's startup scan. `shush` only reads bundle metadata and file headers, so you can spot and bench misbehaving plugins safely before you ever open a session.
 
 ---
 
-## Highlights
+## Why shush
 
-- **Zero binary execution** — reads bundle structures, JSON5 `moduleinfo.json` manifests, `Info.plist` files (XML or binary, including AU `AudioComponents`), and up to 8 KiB of binary headers to detect platform and CPU architecture (`x86_64`, `arm64`, `universal`, `x86`, `arm`).
-- **VST3, CLAP, VST2 and AU** — VST2 `.so` files are checked for the `VSTPluginMain` symbol name (without loading them), and a `.so` next to a same-named `.dll` is shown as a yabridge bridge.
-- **Fast parallel scanning with smart caching** — scans across all CPU cores and caches results in `index.json`, invalidating entries only when size, file count, or newest mtime changes (and reusing cache hits across disable/enable moves).
-- **Fuzzy search & structured queries** — powered by `nucleo-matcher` for instant fuzzy matching on name and vendor, combinable with `field:value` filters and natural version sorting (`1.10` > `1.9`).
-- **Reversible disable / enable** — moves plugins out of DAW scan paths into a shush-managed directory, tracks original paths in `manifest.json`, records every batch in an append-only `journal.jsonl`, and reverses operations with `u` or `shush undo`.
-- **Trash, never delete** — `x` / `shush remove` moves plugins to the system trash (freedesktop / Finder / Recycle Bin); undo restores them where the OS allows.
-- **TUI + scriptable CLI** — browse interactively in `ratatui` or automate with `list --json`, `scan`, `disable`, `enable`, `remove`, `undo`, and `--dry-run`.
-- **Adaptive 16-color palette** — uses only named ANSI colors plus bold, dim, and reverse video so it follows your terminal's dark or light theme (with `mono`, `--no-color`, and `NO_COLOR` support).
+Every studio accumulates hundreds of plugins over time — demo versions, redundant VST2/VST3/AU/CLAP copies of the same synth, Intel-only builds on Apple Silicon, and broken bundles that stall your DAW at launch. Cleaning them up by hand in Finder or a file manager is nerve-wracking when a single missing file can break a two-year-old mix.
+
+`shush` gives you a fast, keyboard-driven bench for your entire plugin library:
+
+- **One view across every format and folder** — Browse every **VST3, CLAP, VST2, and Audio Unit (AU)** installed in both user and system locations, including Windows VST2 plugins bridged through `yabridge` on Linux.
+- **Mute plugins instead of deleting them** — Disabling a plugin moves it out of your DAW's scan folders into a `shush`-managed `disabled/` folder while remembering its exact original path. Need to recall an old project? Re-enable it in one keystroke — or press `u` to undo your last batch.
+- **Spot problems before your DAW hangs** — See vendor, version, install size, CPU architecture (`arm64`, `x86_64`, `universal`, 32-bit `x86`), and `broken` bundles at a glance. Ideal for Apple Silicon transitions, retiring legacy VST2s, or finding disk-space hogs.
+- **Trash, never wipe** — Removing a plugin moves it to Finder's Trash or your desktop trash. There is no permanent-delete path anywhere in `shush`.
+- **Fast search & batch cleanup** — Fuzzy-search hundreds of plugins instantaneously, filter by format, vendor, architecture, or status, mark a whole batch, preview the exact file moves, and apply in one go.
+- **Interactive TUI + scriptable CLI** — Clean up interactively in the terminal or automate inventories and maintenance with `shush list --json`, `disable`, `enable`, `remove`, `undo`, and `--dry-run`.
 
 ---
 
 ## Install
 
-Requires **Rust 1.88+** (Edition 2024).
+`shush` currently builds from source and requires **Rust 1.88+** (installable via [rustup.rs](https://rustup.rs)).
 
 ```sh
-# Install from source
 cargo install --path .
-
-# Optional: build a static Linux binary
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-## Try it safely
+### Try it without touching your studio
 
-Spin up a self-contained fake plugin tree (header-only dummy binaries — nothing executable) so you can test the TUI and CLI without touching your real plugin folders:
+Spin up a self-contained fake plugin library (header-only dummy files — nothing executable) to explore the interface and test disabling, enabling, and undo before pointing `shush` at your real plugins:
 
 ```sh
 cargo run --example fixtures -- /tmp/shush-demo
 export SHUSH_CONFIG=/tmp/shush-demo/config.toml
 
-cargo run             # launch the interactive TUI
-cargo run -- list     # list plugins in the terminal
+cargo run             # open the interactive TUI
+cargo run -- list     # print the plugin table in the terminal
 ```
 
 ---
 
-## Usage
+## Studio Workflows
 
-Run `shush` with no subcommand to open the TUI, or use the CLI for scripting and batch workflows:
+Run `shush` with no arguments to open the interactive TUI. Press `/` to search or filter your library.
 
-```sh
-shush                                           # open the interactive TUI
-shush list [-f vst3] [-q QUERY] [-s SORT] [--json]
-shush scan [--no-cache]                         # rescan roots and refresh cache
-shush disable <ID|PREFIX|NAME>...               # move plugins to disabled dir
-shush enable  <ID|PREFIX|NAME>...               # restore plugins to original paths
-shush remove  <ID|PREFIX|NAME>...               # move to the system trash (aliases: delete, rm, trash)
-shush undo                                      # reverse the last batch
-```
-
-| Global flag | Effect |
-| :--- | :--- |
-| `--config <PATH>` | Use an alternate config file (overrides `$SHUSH_CONFIG`) |
-| `--dry-run` | Print the exact move plan without touching the filesystem |
-| `--no-color` | Disable ANSI colors (also respects `NO_COLOR`) |
-
-**Target matching:** `disable`, `enable` and `remove` accept a full 10-char hex ID, a unique ID prefix (4+ hex chars), or a case-insensitive exact plugin name.
-
-**Exit codes:** `0` success · `1` error · `2` partial completion (one or more items skipped or failed partway).
-
-### Search & query syntax
-
-Free text is fuzzy-matched against plugin **name** and **vendor**. Mix in `field:value` tokens for substring filtering on any field:
-
-`name:` · `vendor:` · `format:` · `version:` · `arch:` · `status:` · `path:` · `scope:`
+Free text fuzzy-matches **plugin name** and **vendor** (with natural version sorting, so `1.10` sorts above `1.9`). Combine it with `field:value` filters to narrow down exact studio maintenance tasks:
 
 ```text
-serum format:vst3          # fuzzy match "serum" within VST3 plugins
-status:disabled            # show only disabled plugins
-arch:x86 scope:system      # 32-bit plugins installed system-wide
-vendor:acme format:clap    # Acme plugins in CLAP format
+serum format:vst3          # find Serum in VST3 only
+format:vst2                # audit legacy VST2 plugins you're ready to bench
+arch:x86_64                # spot Intel-only plugins on an Apple Silicon Mac
+arch:x86 scope:system      # track down leftover 32-bit plugins installed system-wide
+status:broken              # isolate incomplete or unreadable bundles before opening a DAW
+status:disabled            # pull up benched plugins when recalling an older mix
+vendor:acme format:clap    # inspect a vendor's CLAP footprint
 ```
+
+Available filter fields: `name:` · `vendor:` · `format:` · `version:` · `arch:` · `status:` · `path:` · `scope:`
+
+**Typical studio cleanup flow:**
+1. Press `/` and filter (for example, `format:vst2` or `status:broken`).
+2. Mark individual plugins with `Space` (or all matching plugins with `a`).
+3. Press `d` to **disable** (hide from your DAW) or `x` to **move to trash**.
+4. Review the confirmation screen showing every exact `from → to` path and confirm.
+5. Changed your mind, or an old session needs them back? Press `u` to **undo** the whole batch, or filter `status:disabled` and press `e` to **re-enable**.
 
 ---
 
@@ -157,22 +143,24 @@ vendor:acme format:clap    # Acme plugins in CLAP format
 
 ---
 
-## Safety Model
+## Safety Promises
 
-Audio plugin libraries represent years of projects and licenses. `shush` is built around six non-negotiable invariants:
+Your plugin folders hold years of sessions, presets, and paid licenses. `shush` is built around six non-negotiable rules:
 
-1. **Nothing is ever deleted.** Disabling moves a bundle to `<data_dir>/disabled/<format>/<id>/` where DAWs won't scan it, recording its original path in `manifest.json`. Enabling moves it right back. Removing moves it to the **system trash** (freedesktop trash on Linux, Finder on macOS, Recycle Bin on Windows). There is no permanent-delete code path. Undo restores from the trash on Linux and Windows. macOS doesn't let programs restore from the Trash, so `shush` warns before the removal and you use Finder's **Put Back**.
-2. **Plan, confirm, and journal.** Every mutation is planned first without touching disk. The TUI shows every exact `from → to` path in a confirmation overlay (and `--dry-run` prints the same plan). Completed moves are appended to `journal.jsonl` so `u` / `shush undo` can reverse the entire last batch.
-3. **Atomic & verified moves.** On the same filesystem, moves are a single `rename(2)`. Across filesystems, `shush` copies to a hidden `.shush-tmp` sibling, verifies full directory-tree equality via **BLAKE3**, renames it into place, and only then removes the original. If verification fails, the original is untouched.
-4. **Root-jailed & symlink-safe.** Every source and destination is verified by `Guard` against canonicalized parent directories so traversal or symlinked folders cannot escape the configured plugin roots or disabled directory. Symlinks are never followed during scans or moves — a symlinked plugin is moved as a link.
-5. **No sudo, ever.** System plugin folders (`/Library/Audio/Plug-Ins`, `/usr/lib/vst3`, …) are handled like any other scanned root, with no extra unlock step. When a move needs elevated permissions, `shush` says so instead of invoking `sudo`; trashing on macOS goes through Finder, which asks for your password once per batch.
-6. **Untrusted input isolation.** Binary sniffing is capped at 8 KiB with bounds-checked parsing, `moduleinfo.json` and `Info.plist` are capped at 1 MiB and checked for nesting depth without recursion before parsing (a deeply nested file could otherwise overflow the stack), `CFBundleExecutable` must name a file inside the bundle, and format parsers run inside `catch_unwind`. Malformed bundles appear as `broken` rather than crashing the tool.
+1. **Nothing is ever permanently deleted.** Disabling moves a plugin to `<data_dir>/disabled/<format>/<id>/` where DAWs won't scan it and records its original path in `manifest.json`; enabling restores it verbatim. Removing sends plugins to the **system trash** (freedesktop trash on Linux, Finder on macOS, Recycle Bin on Windows). There is no hard-delete code path. Undo restores from trash on Linux and Windows; macOS does not allow apps to restore from the Trash, so `shush` warns you beforehand and you use Finder's **Put Back**.
+2. **Preview first, undo anytime.** Every action is planned before touching disk. The TUI shows every exact `from → to` path in a confirmation dialog (and `--dry-run` prints the same plan in the CLI). Completed batches are appended to `journal.jsonl` so `u` or `shush undo` reverses the entire last batch.
+3. **No half-copied plugins.** Moves on the same drive use a single atomic `rename(2)`. Across drives or filesystems, `shush` copies to a hidden `.shush-tmp` sibling, verifies full directory-tree equality via **BLAKE3**, renames it into place, and only then removes the original. If verification fails, your original plugin is untouched.
+4. **Locked to your plugin folders (symlink-safe).** Every source and destination is verified by `Guard` against canonicalized parent directories so moves can never escape your configured plugin roots or disabled directory. Symlinks are never followed during scans or moves — a symlinked plugin is moved as a link.
+5. **No `sudo`, ever.** System plugin folders (`/Library/Audio/Plug-Ins`, `/usr/lib/vst3`, …) are scanned and managed like any other root with no extra unlock step. If a move needs elevated permissions, `shush` tells you instead of running `sudo`; trashing on macOS goes through Finder, which asks for your password once per batch.
+6. **Broken plugins can't crash the scanner.** Binary inspection is capped at 8 KiB with bounds-checked parsing, `moduleinfo.json` and `Info.plist` are capped at 1 MiB and checked for nesting depth without recursion, `CFBundleExecutable` must stay inside the bundle, and format parsers run inside `catch_unwind`. Malformed bundles appear as `broken` rather than crashing the tool.
 
 ---
 
 ## Configuration
 
-Config resolution order: `--config <PATH>` → `$SHUSH_CONFIG` → OS config directory. A missing config file uses all defaults; every field is optional.
+`shush` works out of the box with standard OS plugin locations. If you store plugins in custom folders, want certain paths strictly ignored, or prefer a different disabled folder or default sort, create a `config.toml`.
+
+Resolution order: `--config <PATH>` → `$SHUSH_CONFIG` → OS config directory. Every field is optional.
 
 ```toml
 default_roots = true             # scan standard OS plugin folders
@@ -183,7 +171,7 @@ disabled_dir = "~/plugins-off"   # default: <data_dir>/disabled
 
 sort = "name"                    # name | vendor | format | version | arch | status | size | path
 sort_desc = false
-theme = "auto"                   # auto (16 ANSI colors) | mono
+theme = "auto"                   # auto (16 ANSI colors, dark/light friendly) | mono
 
 [paths]                          # extra scan roots per format
 vst3 = ["~/Music/VST3"]
@@ -191,7 +179,7 @@ clap = []
 ```
 
 <details>
-<summary><strong>Default OS paths & state locations</strong></summary>
+<summary><strong>Default OS paths &amp; state locations</strong></summary>
 
 | | Linux | macOS |
 | :--- | :--- | :--- |
@@ -207,7 +195,40 @@ clap = []
 
 ---
 
-## Architecture & Development
+## CLI & Scripting
+
+Use the CLI for terminal queries, pre-migration plugin snapshots (`--json`), or batch automation:
+
+```sh
+shush                                           # open the interactive TUI
+shush list [-f vst3] [-q QUERY] [-s SORT] [--json]
+shush scan [--no-cache]                         # rescan roots and refresh cache
+shush disable <ID|PREFIX|NAME>...               # move plugins to disabled dir
+shush enable  <ID|PREFIX|NAME>...               # restore plugins to original paths
+shush remove  <ID|PREFIX|NAME>...               # move to system trash (aliases: delete, rm, trash)
+shush undo                                      # reverse the last batch
+```
+
+| Global flag | Effect |
+| :--- | :--- |
+| `--config <PATH>` | Use an alternate config file (overrides `$SHUSH_CONFIG`) |
+| `--dry-run` | Print the exact move plan without touching the filesystem |
+| `--no-color` | Disable ANSI colors (also respects `NO_COLOR`) |
+
+- **Target matching:** `disable`, `enable`, and `remove` accept a full 10-char hex ID, a unique ID prefix (4+ hex chars), or a case-insensitive exact plugin name.
+- **Exit codes:** `0` success · `1` error · `2` partial completion (one or more items skipped or failed partway).
+
+---
+
+## For Developers
+
+### Under the Hood
+
+- **Zero-execution metadata & binary inspection** — Reads bundle layouts, JSON5 `moduleinfo.json` manifests, `Info.plist` files (XML or binary, including AU `AudioComponents`), and up to 8 KiB of ELF, Mach-O (thin/universal), or PE headers to classify platform and CPU architecture (`x86_64`, `arm64`, `universal`, `x86`, `arm`). Linux VST2 `.so` files are checked for the `VSTPluginMain` symbol name without loading them, and a `.so` next to a same-named `.dll` is marked as a `yabridge` bridge.
+- **Parallel scanning & smart cache** — Scans across all CPU cores and caches results in `index.json`, invalidating entries only when size, file count, or newest mtime changes (and reusing cache hits across disable/enable moves).
+- **Search & rendering** — Fuzzy search is powered by `nucleo-matcher`; the TUI is built on `ratatui` with a 16-color named ANSI palette (plus bold, dim, and reverse video) that adapts to dark and light terminal themes (`auto` / `mono` / `--no-color` / `NO_COLOR`).
+
+### Architecture
 
 All core logic lives in the `shush` library crate and is tested independently of a terminal:
 
@@ -222,10 +243,18 @@ src/
 └── config/      # TOML config, tilde expansion, OS default roots, system-prefix detection
 ```
 
-Run formatting, lints, and the full unit + integration test suite (covering fixture bundles, malformed/truncated inputs, rename & cross-FS copy+verify round trips, and CLI end-to-end tests):
+### Building & Testing
+
+Requires **Rust 1.88+** (Edition 2024).
 
 ```sh
+# Format, lint, and run unit + integration tests
+# (covers fixture bundles, malformed/truncated inputs, rename & cross-FS copy+verify round trips, and CLI e2e)
 cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test --all-features
+
+# Optional: build a static Linux binary
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
 ```
 
 ---
@@ -235,8 +264,8 @@ cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D wa
 | Phase | Scope | Status |
 | :---: | :--- | :---: |
 | **1 (MVP)** | VST3 + CLAP scanning (Linux & macOS), TUI browse/search/detail, disable/enable, journal + undo, core CLI | ✅ Done |
-| **2** | AU (`Info.plist`), VST2, macOS polish | ✅ Done |
-| **3** | Health checks (duplicates, arch mismatch, 32-bit, orphans), group views, yabridge detection | Planned |
+| **2** | AU (`Info.plist`), VST2 (including basic `yabridge` detection), macOS polish | ✅ Done |
+| **3** | Health checks (duplicates, arch mismatch, 32-bit, orphans), group views, expanded `yabridge` diagnostics | Planned |
 | **4** | Safe removal to system trash (Freedesktop / Finder) | ✅ Done (pulled forward) |
 | **5** | Inventory export (JSON / CSV / Markdown) | Planned |
 | **6** | Full CLI (`check`, `export`) | Planned |
