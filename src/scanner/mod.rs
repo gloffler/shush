@@ -453,6 +453,16 @@ pub fn analyze(c: &Candidate, cache: &Cache) -> CacheEntry {
     };
     let hash = target.as_deref().and_then(|t| hash::hash_tree(t).ok());
     notes.extend(parsed.notes);
+    let version = parsed.version.map(|raw| {
+        let raw = raw.trim().to_string();
+        match crate::display::normalize_version(&raw) {
+            Some(v) if v != raw => {
+                notes.push(format!("version string: {raw}"));
+                v
+            }
+            _ => raw,
+        }
+    });
 
     let status = match (c.disabled, parsed.broken) {
         (true, Some(reason)) => {
@@ -470,7 +480,7 @@ pub fn analyze(c: &Candidate, cache: &Cache) -> CacheEntry {
             id,
             name: parsed.name.unwrap_or(stem),
             vendor: parsed.vendor,
-            version: parsed.version,
+            version,
             format: c.format,
             archs: parsed.archs,
             platforms: parsed.platforms,

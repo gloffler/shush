@@ -241,23 +241,23 @@ pub fn vendor_from_copyright(c: &str) -> Option<String> {
             s.truncate(pos);
         }
     }
-    let words: Vec<&str> = s
-        .split_whitespace()
-        .filter(|w| {
-            let lw = w.to_lowercase();
-            let lw = lw.trim_matches(|c: char| c == ',' || c == '.');
-            !(lw == "copyright"
-                || lw == "©"
-                || lw == "(c)"
-                || lw == "by"
-                || lw
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || c == '-' || c == '–'))
-        })
-        .collect();
+    let is_noise = |w: &str| {
+        let lw = w.to_lowercase();
+        let lw = lw.trim_matches(|c: char| matches!(c, ',' | '.' | '|' | ';'));
+        let rest = lw
+            .trim_start_matches("copyright")
+            .trim_start_matches('©')
+            .trim_start_matches("(c)");
+        lw.is_empty()
+            || lw == "by"
+            || rest
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c == '–')
+    };
+    let words: Vec<&str> = s.split_whitespace().filter(|w| !is_noise(w)).collect();
     let v = words
         .join(" ")
-        .trim_matches(|c: char| c == ',' || c == '.' || c.is_whitespace())
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != ')')
         .to_string();
     (!v.is_empty() && v.len() <= 40).then_some(v)
 }
@@ -405,6 +405,13 @@ mod tests {
             v("Copyright (c) 2019-2023 by Xfer Records").as_deref(),
             Some("Xfer Records")
         );
+        assert_eq!(
+            v("© Slate Digital | All Rights Reserved").as_deref(),
+            Some("Slate Digital")
+        );
+        assert_eq!(v("Xfer Records ©2021").as_deref(), Some("Xfer Records"));
+        assert_eq!(v("Copyright©2019 Foo").as_deref(), Some("Foo"));
+        assert_eq!(v("Kilohearts (c)2020").as_deref(), Some("Kilohearts"));
         assert_eq!(v("2020"), None);
         assert_eq!(v(""), None);
     }
