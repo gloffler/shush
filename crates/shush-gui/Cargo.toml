@@ -1,0 +1,15 @@
+[package]
+name = "shush-gui"
+description = "Native desktop frontend for shush, built with GPUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+shush-core.workspace = true
+anyhow.workspace = true
+futures = "0.3"
+gpui = "0.3"
+# runtime_shaders: compile Metal shaders at startup, so building needs no full Xcode.
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }

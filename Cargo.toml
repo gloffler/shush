@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/shush-core", "crates/shush"]
+members = ["crates/shush-core", "crates/shush", "crates/shush-gui"]
 # The GUI pulls in GPU/windowing dependencies; build it explicitly with `-p shush-gui`.
 default-members = ["crates/shush-core", "crates/shush"]
 
