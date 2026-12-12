@@ -11,6 +11,7 @@ pub mod model;
 pub mod ops;
 pub mod query;
 pub mod scanner;
+pub mod session;
 
 #[doc(hidden)]
 pub mod fixtures;

@@ -11,7 +11,7 @@ use crate::display;
 use crate::model::{Plugin, Status};
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    let searching = matches!(app.mode, Mode::Search) || !app.query.is_empty();
+    let searching = matches!(app.mode, Mode::Search) || !app.session.query.is_empty();
     let [top, main, search, msg, hints] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
@@ -49,7 +49,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled("/", app.theme.key),
-                Span::raw(app.query.clone()),
+                Span::raw(app.session.query.clone()),
                 Span::raw(cursor),
                 Span::styled(
                     "   fields: name: vendor: format: version: arch: status: path: scope:",
@@ -60,7 +60,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         );
     }
 
-    if let Some((kind, text)) = &app.message {
+    if let Some((kind, text)) = &app.session.message {
         let style = match kind {
             MsgKind::Info => app.theme.dim,
             MsgKind::Ok => app.theme.ok,
@@ -84,31 +84,34 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
     let mut spans = vec![
         Span::styled(" shush ", t.title),
         Span::styled("│ ", t.dim),
-        Span::raw(format!("{} plugins", app.plugins.len())),
+        Span::raw(format!("{} plugins", app.session.plugins.len())),
     ];
-    if app.view.len() != app.plugins.len() {
-        spans.push(Span::raw(format!(" · {} shown", app.view.len())));
+    if app.session.view.len() != app.session.plugins.len() {
+        spans.push(Span::raw(format!(" · {} shown", app.session.view.len())));
     }
-    if !app.marked.is_empty() {
+    if !app.session.marked.is_empty() {
         spans.push(Span::styled(
-            format!(" · {} marked", app.marked.len()),
+            format!(" · {} marked", app.session.marked.len()),
             t.marked,
         ));
     }
     spans.push(Span::styled(" │ sort: ", t.dim));
     spans.push(Span::raw(format!(
         "{} {}",
-        app.sort.as_str(),
-        if app.sort_desc { "↓" } else { "↑" }
+        app.session.sort.as_str(),
+        if app.session.sort_desc { "↓" } else { "↑" }
     )));
     spans.push(Span::styled(" │ format: ", t.dim));
     spans.push(Span::raw(
-        app.format_filter.map_or("all", |f| f.label()).to_string(),
+        app.session
+            .format_filter
+            .map_or("all", |f| f.label())
+            .to_string(),
     ));
-    if app.engine.opts.dry_run {
+    if app.session.engine.opts.dry_run {
         spans.push(Span::styled(" │ DRY RUN", t.warn));
     }
-    if let ScanState::Running { done, total } = app.scan {
+    if let ScanState::Running { done, total } = app.session.scan {
         spans.push(Span::styled(
             format!(" │ ⟳ scanning {done}/{total}"),
             t.accent,
@@ -137,11 +140,12 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
         .map(|h| Cell::from(h).style(t.header)),
     );
     let rows: Vec<Row> = app
+        .session
         .view
         .iter()
         .map(|&i| {
-            let p = &app.plugins[i];
-            let marked = app.marked.contains(&p.id);
+            let p = &app.session.plugins[i];
+            let marked = app.session.marked.contains(&p.id);
             let dim = if p.is_disabled() { t.dim } else { Style::new() };
             Row::new(vec![
                 Cell::from(Span::styled(if marked { "●" } else { " " }, t.marked)),
@@ -170,7 +174,7 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
         .border_style(t.border)
         .title(Span::styled(" Plugins ", t.title));
     app.page = area.height.saturating_sub(3) as usize;
-    let empty = app.view.is_empty();
+    let empty = app.session.view.is_empty();
     let table = Table::new(rows, widths)
         .header(header)
         .block(block)
@@ -178,8 +182,8 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
         .row_highlight_style(t.selected);
     f.render_stateful_widget(table, area, &mut app.table);
     if empty {
-        let msg = if app.plugins.is_empty() {
-            match app.scan {
+        let msg = if app.session.plugins.is_empty() {
+            match app.session.scan {
                 ScanState::Running { .. } => "scanning…",
                 ScanState::Idle => "no plugins found (check the scan paths in your config)",
             }
@@ -208,7 +212,7 @@ fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
     let block = Block::bordered()
         .border_style(t.border)
         .title(Span::styled(" Details ", t.title));
-    let Some(p) = app.selected() else {
+    let Some(p) = app.session.selected() else {
         f.render_widget(block, area);
         return;
     };
@@ -391,7 +395,7 @@ fn draw_help(f: &mut Frame, app: &App) {
 }
 
 fn draw_confirm(f: &mut Frame, app: &App) {
-    let Mode::Confirm(p) = &app.mode else {
+    let (Mode::Confirm(scroll), Some(p)) = (app.mode, &app.session.pending) else {
         return;
     };
     let area = centered(f.area(), 86, 80);
@@ -442,7 +446,7 @@ fn draw_confirm(f: &mut Frame, app: &App) {
                     .title(Span::styled(format!(" {} ", p.title), t.title)),
             )
             .wrap(Wrap { trim: false })
-            .scroll((p.scroll, 0)),
+            .scroll((scroll, 0)),
         area,
     );
 }

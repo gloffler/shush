@@ -30,7 +30,7 @@ pub fn run(cfg: Config, opts: Options, no_color: bool) -> Result<()> {
                 terminal.draw(|f| draw::draw(f, &mut app))?;
                 dirty = false;
             }
-            let timeout = match app.scan {
+            let timeout = match app.session.scan {
                 ScanState::Running { .. } => Duration::from_millis(50),
                 ScanState::Idle => Duration::from_millis(250),
             };
