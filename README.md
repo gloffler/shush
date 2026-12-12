@@ -51,7 +51,7 @@ Every studio accumulates hundreds of plugins over time - demo versions, redundan
 `shush` currently builds from source and requires **Rust 1.88+** (installable via [rustup.rs](https://rustup.rs)).
 
 ```sh
-cargo install --path .
+cargo install --path crates/shush
 ```
 
 ### Try it without touching your studio
@@ -230,17 +230,19 @@ shush undo                                      # reverse the last batch
 
 ### Architecture
 
-All core logic lives in the `shush` library crate and is tested independently of a terminal:
+shush is a Cargo workspace. All domain logic lives in `shush-core` and is tested without any UI. The frontends only map input onto it:
 
 ```text
-src/
-├── scanner/     # Parallel discovery, format parsers (vst3, clap, vst2, au), path+stats cache
-├── metadata/    # ELF/Mach-O/PE header sniffer, JSON5 moduleinfo parser, BLAKE3 tree hashing
-├── ops/         # Guarded root checks, atomic/verified moves, manifest, append-only journal, undo
-├── query.rs     # Fuzzy matching (nucleo-matcher), field:value filters, natural version sort
-├── ui/          # Pure-state ratatui app, responsive layout rendering, 16-color/mono themes
-├── cli/         # clap subcommands, target resolution, table & JSON output
-└── config/      # TOML config, tilde expansion, OS default roots, system-prefix detection
+crates/
+├── shush-core/      # library: no CLI or UI dependencies
+│   ├── scanner/     # Parallel discovery, format parsers (vst3, clap, vst2, au), path+stats cache
+│   ├── metadata/    # ELF/Mach-O/PE header sniffer, JSON5 moduleinfo parser, BLAKE3 tree hashing
+│   ├── ops/         # Guarded root checks, atomic/verified moves, manifest, append-only journal, undo
+│   ├── session.rs   # Frontend-neutral state: view, selection, marks, background scan, plan → confirm → execute
+│   ├── query.rs     # Fuzzy matching (nucleo-matcher), field:value filters, natural version sort
+│   └── config/      # TOML config, tilde expansion, OS default roots, system-prefix detection
+├── shush/           # the `shush` binary: clap CLI + ratatui TUI
+└── shush-gui/       # the `shush-gui` binary: native GPUI desktop app (opt-in, see below)
 ```
 
 ### Building & Testing
@@ -254,8 +256,24 @@ cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D wa
 
 # Optional: build a static Linux binary
 rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
+cargo build --release -p shush --target x86_64-unknown-linux-musl
 ```
+
+### Desktop GUI (experimental)
+
+`shush-gui` is a native, keyboard-first window built with [GPUI](https://gpui.rs): no webview, no Electron. It uses the same config, cache, journal and disabled folder as the CLI and TUI, and the same keys. It is not a default workspace member, so plain `cargo build` / `cargo test` never compile it. GPUI needs a recent stable Rust (newer than the 1.88 minimum of the CLI):
+
+```sh
+rustup update stable
+cargo build --release -p shush-gui
+./target/release/shush-gui [--config PATH] [--dry-run]
+
+# Try it safely against a fake plugin tree:
+cargo run -p shush --example fixtures -- /tmp/shush-demo
+cargo run -p shush-gui -- --config /tmp/shush-demo/config.toml
+```
+
+On macOS, shaders compile at startup, so a full Xcode install is not required. Linux builds need the Wayland/X11 development packages GPUI depends on (see the GPUI docs). Linux GUI builds are not covered by CI yet.
 
 ---
 

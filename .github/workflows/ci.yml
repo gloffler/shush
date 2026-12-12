@@ -27,6 +27,18 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
 
+  gui-macos:
+    name: GUI (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p shush-gui -- -D warnings
+      - run: cargo build -p shush-gui
+
   musl:
     name: static linux binary
     runs-on: ubuntu-latest
@@ -38,7 +50,7 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --target x86_64-unknown-linux-musl
+      - run: cargo build --release -p shush --target x86_64-unknown-linux-musl
       - uses: actions/upload-artifact@v4
         with:
           name: shush-x86_64-linux-musl
