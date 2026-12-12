@@ -1654,15 +1654,26 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
- "blake3",
  "clap",
+ "predicates",
+ "ratatui",
+ "serde_json",
+ "shush-core",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "shush-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
  "directories",
  "humansize",
  "json5",
  "nucleo-matcher",
  "plist",
- "predicates",
- "ratatui",
  "serde",
  "serde_json",
  "tempfile",

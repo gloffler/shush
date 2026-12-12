@@ -1,0 +1,25 @@
+[package]
+name = "shush"
+description = "A keyboard-driven TUI manager for audio plugins (VST2, VST3, AU, CLAP)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+shush-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+tempfile.workspace = true
+toml.workspace = true
+
+[features]
+default = []
+# LV2 scanning
+lv2 = ["shush-core/lv2"]

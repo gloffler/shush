@@ -4,14 +4,14 @@
 use std::fs;
 use std::path::Path;
 
-use shush::config::Config;
-use shush::fixtures;
-use shush::metadata::hash::hash_tree;
-use shush::model::{Format, Plugin, Status};
-use shush::ops::actions::{Engine, Options};
-use shush::ops::journal::Action;
-use shush::ops::manifest::Manifest;
-use shush::scanner::{self, cache::Cache};
+use shush_core::config::Config;
+use shush_core::fixtures;
+use shush_core::metadata::hash::hash_tree;
+use shush_core::model::{Format, Plugin, Status};
+use shush_core::ops::actions::{Engine, Options};
+use shush_core::ops::journal::Action;
+use shush_core::ops::manifest::Manifest;
+use shush_core::scanner::{self, cache::Cache};
 
 fn scan(cfg: &Config) -> Vec<Plugin> {
     let r = scanner::scan(cfg, &Cache::default(), &|_| {});
@@ -203,7 +203,7 @@ fn plugins_outside_roots_are_refused() {
 
 // ---- remove (trash) --------------------------------------------------------
 
-use shush::ops::trash::{DirTrash, TrashBackend};
+use shush_core::ops::trash::{DirTrash, TrashBackend};
 
 fn trash_engine(cfg: &Config, base: &Path) -> Engine {
     Engine::new(cfg, Options::default()).with_trash(Box::new(DirTrash::new(base.join("trash"))))

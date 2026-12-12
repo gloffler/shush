@@ -1,0 +1,29 @@
+[package]
+name = "shush-core"
+description = "Core library of shush: plugin scanning, metadata, safe file operations and session state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+directories.workspace = true
+humansize.workspace = true
+json5.workspace = true
+nucleo-matcher.workspace = true
+plist.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+trash.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+default = []
+# LV2 scanning
+lv2 = []
