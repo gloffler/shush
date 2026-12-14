@@ -2,6 +2,7 @@
 //! and can be executed as a dry run.
 
 pub mod actions;
+pub mod elevate;
 pub mod fsmove;
 pub mod guard;
 pub mod journal;
@@ -26,7 +27,7 @@ pub enum OpError {
     )]
     OutsideRoots { path: PathBuf },
     #[error(
-        "permission denied on {path}: this needs elevated permissions. shush never runs sudo itself; rerun the command with sudo if you really mean it"
+        "permission denied on {path}: this needs elevated permissions (rerun with sudo if you really mean it)"
     )]
     NeedsElevation { path: PathBuf },
     #[error("copy of {0} did not verify; the original was left untouched")]

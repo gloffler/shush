@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use super::OpError;
+use super::elevate;
 use super::fsmove::move_path;
 use super::guard::Guard;
 use super::journal::{Action, Entry, Journal, Op};
@@ -328,9 +330,15 @@ impl Engine {
         let mut manifest = Manifest::load(&self.manifest_path)?;
         let (mut seq, batch) = self.journal.next_ids()?;
         let steps = &plan.steps;
+        // Moves refused for lack of permission, retried together with admin
+        // rights (one password prompt) before any trash run and at the end.
+        let mut elevated: Vec<&Step> = Vec::new();
         let mut i = 0;
         while i < steps.len() {
             if steps[i].action == Action::Remove {
+                if !self.elevated_run(&mut elevated, &mut manifest, &mut seq, batch, &mut report) {
+                    return Ok(report);
+                }
                 // Trash consecutive removals in one call: on macOS each call is
                 // a Finder request, and each may ask for an admin password.
                 let run = steps[i..]
@@ -351,15 +359,84 @@ impl Engine {
                 continue;
             }
             let step = &steps[i];
-            if let Err(e) = self.run_step(step, &mut manifest, seq, batch) {
-                report.failed = Some((step.clone(), format!("{e:#}")));
-                break;
-            }
-            seq += 1;
-            report.done.push(step.clone());
             i += 1;
+            match self.run_step(step, &mut manifest, seq, batch) {
+                Ok(()) => {
+                    seq += 1;
+                    report.done.push(step.clone());
+                }
+                Err(e) if self.can_elevate(step, &e) => elevated.push(step),
+                Err(e) => {
+                    report.failed = Some((step.clone(), format!("{e:#}")));
+                    break;
+                }
+            }
         }
+        let failed = report.failed.take();
+        self.elevated_run(&mut elevated, &mut manifest, &mut seq, batch, &mut report);
+        report.failed = report.failed.take().or(failed);
         Ok(report)
+    }
+
+    /// Whether a failed move can be retried with admin rights: it was refused
+    /// for lack of permission and left nothing behind at the destination.
+    fn can_elevate(&self, step: &Step, e: &anyhow::Error) -> bool {
+        elevate::available()
+            && matches!(step.action, Action::Disable | Action::Enable)
+            && matches!(
+                e.downcast_ref::<OpError>(),
+                Some(OpError::NeedsElevation { .. })
+            )
+            && step
+                .to
+                .as_ref()
+                .is_some_and(|to| fs::symlink_metadata(to).is_err())
+            && fs::symlink_metadata(&step.from).is_ok()
+    }
+
+    /// Move the queued steps with one authorized request, then journal each
+    /// one that moved. Returns false if any step failed.
+    fn elevated_run(
+        &self,
+        queued: &mut Vec<&Step>,
+        manifest: &mut Manifest,
+        seq: &mut u64,
+        batch: u64,
+        report: &mut Report,
+    ) -> bool {
+        if queued.is_empty() {
+            return true;
+        }
+        let steps = std::mem::take(queued);
+        let moves: Vec<(&Path, &Path)> = steps
+            .iter()
+            .filter_map(|s| Some((s.from.as_path(), s.to.as_deref()?)))
+            .collect();
+        let err = elevate::move_all(&moves).err();
+        // A failed batch may still have moved some items: journal what moved.
+        for step in steps {
+            let Some(to) = &step.to else { continue };
+            let moved =
+                fs::symlink_metadata(&step.from).is_err() && fs::symlink_metadata(to).is_ok();
+            if !moved {
+                if report.failed.is_none() {
+                    let why = err
+                        .as_ref()
+                        .map(|e| format!("{e:#}"))
+                        .unwrap_or_else(|| "still present after the authorized move".into());
+                    report.failed = Some((step.clone(), why));
+                }
+                continue;
+            }
+            let op = self.finish_move(step, to, manifest);
+            if let Err(e) = self.record(step, op, manifest, *seq, batch) {
+                report.failed = Some((step.clone(), format!("{e:#}")));
+                return false;
+            }
+            *seq += 1;
+            report.done.push(step.clone());
+        }
+        report.failed.is_none()
     }
 
     /// Trash a run of `Remove` steps with a single backend call, then journal
@@ -432,26 +509,7 @@ impl Engine {
             (Action::Disable | Action::Enable, Some(to)) => {
                 self.guard.check(to)?;
                 move_path(&step.from, to, self.opts.force_copy)?;
-                if step.action == Action::Disable {
-                    manifest.insert(ManifestEntry {
-                        id: step.id.clone(),
-                        format: step.format,
-                        original_path: step.from.clone(),
-                        disabled_path: to.clone(),
-                        disabled_at: now_secs(),
-                    });
-                } else {
-                    manifest.remove(&step.id);
-                    self.drop_empty_id_dir(&step.from);
-                }
-                Op::Move {
-                    action: step.action,
-                    id: step.id.clone(),
-                    name: step.name.clone(),
-                    format: step.format,
-                    from: step.from.clone(),
-                    to: to.clone(),
-                }
+                self.finish_move(step, to, manifest)
             }
             (Action::Remove, None) => {
                 self.trash.trash(&step.from)?;
@@ -471,6 +529,30 @@ impl Engine {
             _ => anyhow::bail!("malformed step: {step}"),
         };
         self.record(step, op, manifest, seq, batch)
+    }
+
+    /// Update the manifest after a completed move and describe it for the journal.
+    fn finish_move(&self, step: &Step, to: &Path, manifest: &mut Manifest) -> Op {
+        if step.action == Action::Disable {
+            manifest.insert(ManifestEntry {
+                id: step.id.clone(),
+                format: step.format,
+                original_path: step.from.clone(),
+                disabled_path: to.to_path_buf(),
+                disabled_at: now_secs(),
+            });
+        } else {
+            manifest.remove(&step.id);
+            self.drop_empty_id_dir(&step.from);
+        }
+        Op::Move {
+            action: step.action,
+            id: step.id.clone(),
+            name: step.name.clone(),
+            format: step.format,
+            from: step.from.clone(),
+            to: to.to_path_buf(),
+        }
     }
 
     /// Persist the manifest and journal a completed step.

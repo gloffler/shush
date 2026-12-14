@@ -119,7 +119,7 @@ shush undo                                      # reverse last batch
 - **Preview & undo** — Displays exact `from → to` paths before moving; batches are logged to `journal.jsonl` for `u` / `shush undo`.
 - **Atomic & verified moves** — Same-FS moves use `rename(2)`; cross-FS moves copy to a hidden sibling, verify with **BLAKE3**, then swap.
 - **Symlink-safe guard** — Validates all paths against canonicalized roots and never follows symlinks.
-- **No `sudo`** — Never elevates privileges; reports permission errors directly (Finder prompts once per macOS trash batch).
+- **No `sudo`** — Never runs `sudo` itself. On macOS, plugins in admin-owned folders are trashed through Finder and disabled/enabled through the system password dialog (one prompt per batch); elsewhere permission errors are reported directly.
 
 ## Configuration
 
